@@ -38,10 +38,17 @@ def uos_seeded():
         yield running
 
 
+_UNSEEDED = [
+    (image, name)
+    for image, name in ((testing.UOS_IMAGE, "base"), (testing.UOS_SIM_IMAGE, "sim"))
+    if image
+]
+
+
 @pytest.fixture(
     scope="module",
-    params=[testing.UOS_IMAGE, testing.UOS_SIM_IMAGE],
-    ids=["base", "sim"],
+    params=[image for image, _ in _UNSEEDED],
+    ids=[name for _, name in _UNSEEDED],
 )
 def uos_without_seed(request):
     """Each UOS variant that leaves the seed flags unset."""

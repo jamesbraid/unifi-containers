@@ -33,6 +33,39 @@ real console performs. The bundled version is on every UOS image as the OCI
 label `org.unifi-containers.network-version`, and at runtime in
 `stat/sysinfo`.
 
+### Release candidates: UniFi OS Server 6 and Network 11
+
+Network 11 needs UniFi OS 6, which so far exists only as a release candidate,
+and Ubiquiti publishes no standalone Network 11 at all. So `unifi-os-server`
+has a second lane, under `-rc` names, pinned in `unifi-os/pins-rc.env`. It is
+cut by hand from versions the community releases API states are RCs, and it
+never moves `latest`, `sim` or `seeded`.
+
+| Variant | Image tags | What it is |
+|---|---|---|
+| Base | `X.Y.Z-rc`, `rc` | UniFi OS 6 with the pinned Network 11 |
+| Seeded | `X.Y.Z-rc-seeded`, `rc-seeded` | the same, with the owner and an X-API-KEY seeded |
+| Upgrade | `X.Y.Z-rc-upgrade`, `rc-upgrade` | seeded, on Network 10.x, with Network 11 staged |
+
+There is no `-rc-sim`, because Network 11 removed simulation mode: the 11.x
+jars no longer contain `is_simulation` or any `demo.*` key. Devices come from
+real adoption.
+
+The upgrade variant exists because Network 11 moves the controller database
+from MongoDB to PostgreSQL and re-keys every ObjectId to a UUID, but only
+when an existing 10.x database is upgraded. Write state on 10.x, then:
+
+```bash
+docker exec <container> python3 -m unifi_runtime.upgrade
+```
+
+That installs the staged release through the product's own updater, with no
+firmware API needed, and returns once the migrator has finished. It leaves
+`/unifi/upgrade.json` and `/unifi/id-mapping.json`, the migrator's own table of
+old ObjectId to new UUID for each collection type. The target version is in
+the `org.unifi-containers.upgrade-network-version` label. Expect about a
+minute with egress, or six without.
+
 ## Tags
 
 | Variant | Image tags |
@@ -275,10 +308,21 @@ login and UniFi rate-limits those globally.
 Set `READYZ_PORT` to move it, `READYZ_DISABLE=true` to switch it off.
 
 `ghcr.io/jamesbraid/unifi-os-server` runs the full UOS stack with systemd
-as PID 1, which needs an explicit runtime contract — capability list (no
-privileged mode), host cgroup namespace with `/sys/fs/cgroup` mounted rw,
-and a tmpfs set. `unifi-os/examples/docker-compose.yml` is the complete,
-copy-pasteable version of it.
+as PID 1, which needs an explicit runtime contract: a capability list (no
+privileged mode), AppArmor lifted (`apparmor=unconfined`), the host cgroup
+namespace with `/sys/fs/cgroup` mounted rw, and a tmpfs set.
+`unifi-os/examples/docker-compose.yml` is the complete, copy-pasteable version.
+UniFi OS 6's systemd 257 is what needs `SETPCAP` and the AppArmor change; 5.x
+boots with or without them.
+
+Every UOS image also carries the contract as JSON in its
+`org.unifi-containers.runtime` label, so a harness can read it from the digest
+it pulled instead of keeping its own copy:
+
+```bash
+docker image inspect -f '{{index .Config.Labels "org.unifi-containers.runtime"}}' \
+  ghcr.io/jamesbraid/unifi-os-server:rc-seeded
+```
 
 UniFi OS exposes **two independent API surfaces**, each with its own admin,
 and the two test variants target one each:

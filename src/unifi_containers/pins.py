@@ -16,6 +16,9 @@ VERSION_IN_URL_RE = re.compile(r"/unifi/(\d+\.\d+\.\d+)/")
 
 NETWORK_DOCKERFILE = "network/Dockerfile"
 UOS_PINS = "unifi-os/pins.env"
+#: The release-candidate lane: same image layout, pinned by hand.
+UOS_RC_PINS = "unifi-os/pins-rc.env"
+UOS_PIN_FILES = {"unifi-os": UOS_PINS, "unifi-os-rc": UOS_RC_PINS}
 UOS_KEY = "UOS_VERSION"
 
 
@@ -41,8 +44,8 @@ def pin_file(product):
     """
     if product == "network":
         return None
-    if product == "unifi-os":
-        return UOS_PINS
+    if product in UOS_PIN_FILES:
+        return UOS_PIN_FILES[product]
     raise ValueError(f"unknown product: {product!r}")
 
 
@@ -51,6 +54,6 @@ def pinned_version(product, repo_root="."):
     root = Path(repo_root)
     if product == "network":
         return pkgurl_version((root / NETWORK_DOCKERFILE).read_text())
-    if product == "unifi-os":
-        return env_values((root / UOS_PINS).read_text()).get(UOS_KEY) or None
+    if product in UOS_PIN_FILES:
+        return env_values((root / UOS_PIN_FILES[product]).read_text()).get(UOS_KEY) or None
     raise ValueError(f"unknown product: {product!r}")

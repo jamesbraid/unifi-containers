@@ -9,7 +9,7 @@ from unifi_containers import gitops
 from unifi_containers import release_plan as plan_script
 from unifi_containers import slide_tags as slide
 
-PINS = {"network": "10.4.57", "unifi-os": "5.1.21"}
+PINS = {"network": "10.4.57", "unifi-os": "5.1.21", "unifi-os-rc": "6.0.21"}
 
 
 def pinned(product):
@@ -47,6 +47,7 @@ def test_plan_emits_the_values_the_workflows_read():
     assert emitted("network/10.4.57-1", []) == {
         "publish": "true",
         "image": "ghcr.io/jamesbraid/unifi-network",
+        "variants": "base sim seeded",
         "push_base": "10.4.57",
         "push_sim": "10.4.57-sim",
         "push_seeded": "10.4.57-seeded",
@@ -91,6 +92,26 @@ def test_rerunning_an_older_builds_workflow_publishes_nothing():
         "",
         "",
     ]
+
+
+def test_the_rc_lane_publishes_its_own_variants_and_names():
+    assert emitted("unifi-os-rc/6.0.21-1", ["unifi-os/5.1.42-1"]) == {
+        "publish": "true",
+        "image": "ghcr.io/jamesbraid/unifi-os-server",
+        "variants": "base seeded upgrade",
+        "push_base": "6.0.21-rc",
+        "push_seeded": "6.0.21-rc-seeded",
+        "push_upgrade": "6.0.21-rc-upgrade",
+        "globals": "rc rc-seeded rc-upgrade",
+        "build": "6.0.21-1",
+    }
+
+
+def test_an_rc_never_moves_the_ga_names():
+    # Same package, separate product: the GA lane's latest/sim/seeded are not
+    # among an RC's names however its version compares.
+    values = emitted("unifi-os-rc/6.0.21-1", [])
+    assert not {"latest", "sim", "seeded"} & set(values["globals"].split())
 
 
 # --- cut-release ---
@@ -168,15 +189,19 @@ class Recorder:
 
 @pytest.mark.parametrize(
     "names",
-    [["latest", "sim", "seeded"], ["10.4.57", "10.4.57-sim", "10.4.57-seeded"]],
-    ids=["global", "version-level"],
+    [
+        (["latest", "sim", "seeded"], ("base", "sim", "seeded")),
+        (["10.4.57", "10.4.57-sim", "10.4.57-seeded"], ("base", "sim", "seeded")),
+        (["rc", "rc-seeded", "rc-upgrade"], ("base", "seeded", "upgrade")),
+        (["6.0.21-rc", "6.0.21-rc-seeded", "6.0.21-rc-upgrade"], ("base", "seeded", "upgrade")),
+    ],
+    ids=["global", "version-level", "rc-global", "rc-version-level"],
 )
 def test_each_sliding_name_tracks_its_own_variant(names):
+    names, variants = names
     rec = Recorder()
     digests = ["sha256:a", "sha256:b", "sha256:c"]
-    moved = slide.slide(
-        "img", names, dict(zip(("base", "sim", "seeded"), digests)), create=rec.create, out=rec.out
-    )
+    moved = slide.slide("img", names, dict(zip(variants, digests)), create=rec.create, out=rec.out)
     assert moved == names
     assert rec.calls == [("img", name, d) for name, d in zip(names, digests)]
 
@@ -209,6 +234,8 @@ def test_a_missing_digest_is_a_non_zero_exit_not_a_partial_success():
         "10.4.57-2-sim",
         "10.4-sim",
         "sim-10.4.57",
+        "6.0.21-rc-sim",  # the RC lane has no sim variant
+        "6.0.21-seeded-rc",
     ],
 )
 def test_an_unknown_sliding_tag_is_an_error(name):
@@ -217,8 +244,9 @@ def test_an_unknown_sliding_tag_is_an_error(name):
 
 
 def test_the_plan_refuses_a_retired_rc_tag():
-    # RC support is gone, so `-rc` no longer parses as a release at all. A tag
-    # left over from that era must be refused rather than read as build 1.
+    # The old RC lane marked candidates inside the version. Its tags are left in
+    # history and must be refused rather than read as build 1; candidates are a
+    # product of their own now (unifi-os-rc/...).
     with pytest.raises(ValueError, match="not a release tag"):
         plan_script.plan("network/10.5.67-rc-1", [], pinned_lookup=pinned)
 
@@ -246,3 +274,20 @@ def test_pin_file_is_the_env_file_for_uos_and_nothing_for_network():
 
     assert pins.pin_file("unifi-os") == "unifi-os/pins.env"
     assert pins.pin_file("network") is None
+
+
+def test_ci_never_cuts_a_release_candidate_on_its_own():
+    # tag.yml runs `cut-release --all` on every push to main. A merged RC pin
+    # must wait for someone to cut it by name.
+    from unifi_containers import cli
+
+    assert "unifi-os-rc" in cli.PRODUCTS
+    assert "unifi-os-rc" not in cli.AUTO_PRODUCTS
+    assert {"network", "unifi-os"} <= set(cli.AUTO_PRODUCTS)
+
+
+def test_the_rc_lane_pins_its_own_file():
+    from unifi_containers import pins
+
+    assert pins.pin_file("unifi-os-rc") == "unifi-os/pins-rc.env"
+    assert pins.pinned_version("unifi-os-rc") == "6.0.21"

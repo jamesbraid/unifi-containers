@@ -19,13 +19,13 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 @pytest.fixture(scope="module")
 def label(host_config):
     # host_config has booted the image, so it is local by now.
-    image = docker.from_env().images.get(testing.UOS_SIM_IMAGE)
+    image = docker.from_env().images.get(testing.UOS_IMAGE)
     return image.labels[testing.RUNTIME_LABEL]
 
 
 @pytest.fixture(scope="module")
 def host_config():
-    container = testing.uos_container(testing.UOS_SIM_IMAGE, entrypoint=["/bin/sleep", "60"])
+    container = testing.uos_container(testing.UOS_IMAGE, entrypoint=["/bin/sleep", "60"])
     with container as running:
         yield running.get_wrapped_container().attrs["HostConfig"]
 

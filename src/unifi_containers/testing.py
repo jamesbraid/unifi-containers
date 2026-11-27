@@ -93,9 +93,14 @@ def runtime_contract() -> dict[str, Any]:
 # --- image pins -------------------------------------------------------
 
 
-def _pin(variable: str, default: str) -> str:
-    """An image tag, overridable so a workflow can point a test at a just-built tag."""
-    return os.environ.get(variable) or default
+def _pin(variable: str, default: str | None) -> str | None:
+    """An image tag, overridable so a workflow can point a test at a just-built tag.
+
+    `none` means the lane under test has no such variant — the RC lane has no
+    sim, since Network 11 dropped simulation mode — and its tests drop out.
+    """
+    value = os.environ.get(variable) or default
+    return None if value == "none" else value
 
 
 NETWORK_IMAGE = _pin("UNIFI_TEST_NETWORK_IMAGE", "ghcr.io/jamesbraid/unifi-network:10.4.57")
@@ -110,6 +115,11 @@ UOS_SIM_IMAGE = _pin("UNIFI_TEST_UOS_SIM_IMAGE", "ghcr.io/jamesbraid/unifi-os-se
 UOS_SEEDED_IMAGE = _pin(
     "UNIFI_TEST_UOS_SEEDED_IMAGE", "ghcr.io/jamesbraid/unifi-os-server:5.1.21-seeded"
 )
+#: Only the RC lane builds one, so there is no default to fall back to.
+UOS_UPGRADE_IMAGE = _pin("UNIFI_TEST_UOS_UPGRADE_IMAGE", None)
+
+#: Where the upgrade variant says what it will upgrade to.
+UPGRADE_LABEL = "org.unifi-containers.upgrade-network-version"
 
 #: The UOS healthchecks allow a 10-minute start period, so the wait has to
 #: outlast it. The network images answer within a couple of minutes.

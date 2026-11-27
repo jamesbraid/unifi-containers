@@ -9,6 +9,7 @@ from unifi_containers import (
     cut_release,
     extract_uos,
     make_seed,
+    pins,
     release,
     release_plan,
     simkeys,
@@ -21,12 +22,16 @@ from unifi_containers.updaters import uos as uos_updater
 app = typer.Typer(add_completion=False, help=__doc__, no_args_is_help=True)
 
 PRODUCTS = sorted(release.IMAGES)
+#: What `cut-release --all` considers, which is what CI runs on every push to
+#: main. The RC lane is cut by name, by hand: a candidate is published because
+#: someone decided to, never because its pins merged.
+AUTO_PRODUCTS = [product for product in PRODUCTS if product != "unifi-os-rc"]
 
 
 @app.command("cut-release")
 def cut_release_cmd(
     product: Optional[str] = typer.Argument(None, help=f"one of {', '.join(PRODUCTS)}"),
-    every: bool = typer.Option(False, "--all", help="consider every product; what CI runs"),
+    every: bool = typer.Option(False, "--all", help="consider every GA product; what CI runs"),
     rebuild: bool = typer.Option(False, "--rebuild", help="next build of the pinned version"),
     push: bool = typer.Option(False, "--push"),
 ):
@@ -35,7 +40,7 @@ def cut_release_cmd(
         raise typer.BadParameter("name a product or pass --all")
     if product and product not in PRODUCTS:
         raise typer.BadParameter(f"unknown product {product!r}; expected one of {PRODUCTS}")
-    cut = cut_release.cut(PRODUCTS if every else [product], push=push, rebuild=rebuild)
+    cut = cut_release.cut(AUTO_PRODUCTS if every else [product], push=push, rebuild=rebuild)
     raise typer.Exit(0 if (cut or not rebuild) else 1)
 
 
@@ -55,9 +60,12 @@ def slide_tags_cmd(
     base: Optional[str] = typer.Option(None, "--base"),
     sim: Optional[str] = typer.Option(None, "--sim"),
     seeded: Optional[str] = typer.Option(None, "--seeded"),
+    upgrade: Optional[str] = typer.Option(None, "--upgrade"),
 ):
     """Point sliding tags at already-pushed digests."""
-    raise typer.Exit(slide_tags.apply(image, tags, base=base, sim=sim, seeded=seeded))
+    raise typer.Exit(
+        slide_tags.apply(image, tags, base=base, sim=sim, seeded=seeded, upgrade=upgrade)
+    )
 
 
 @app.command("extract-uos")
@@ -95,11 +103,15 @@ def bump_pins_cmd(
 
 @app.command("verify-pins")
 def verify_pins_cmd(repo_root: Optional[Path] = typer.Option(None, "--repo-root")):
-    """Check both products' pins: sha256 format, URL layout, reachability."""
+    """Check every lane's pins: sha256 format, URL layout, reachability."""
     root = repo_root or Path()
-    # Both, always: `or` would stop at the first failure and report one product's
-    # pins as unchecked rather than as fine.
-    failures = [network_updater.verify(root), uos_updater.verify(root)]
+    # All, always: `or` would stop at the first failure and report another
+    # lane's pins as unchecked rather than as fine.
+    failures = [
+        network_updater.verify(root),
+        uos_updater.verify(root),
+        uos_updater.verify(root, pins.UOS_RC_PINS),
+    ]
     raise typer.Exit(max(failures))
 
 

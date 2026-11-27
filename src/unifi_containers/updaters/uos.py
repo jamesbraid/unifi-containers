@@ -168,9 +168,12 @@ SHA_KEYS = ("UOS_SHA256_AMD64", "UOS_SHA256_ARM64")
 URL_KEYS = ("UOS_URL_AMD64", "UOS_URL_ARM64")
 
 
-def verify(repo_root=Path(".")):
+APP_VERSION_KEYS = ("UOS_APP_VERSION", "UOS_UPGRADE_FROM_APP_VERSION")
+
+
+def verify(repo_root=Path("."), pins_file=PINS):
     """Pin sanity check: fields present, sha256 hex, URLs reachable."""
-    pins = pinfile.env_values((repo_root / PINS).read_text())
+    pins = pinfile.env_values((repo_root / pins_file).read_text())
     for key in ("UOS_VERSION", *SHA_KEYS, *URL_KEYS):
         if not pins.get(key):
             print(f"FAIL: {key} missing from pins.env", file=sys.stderr)
@@ -183,9 +186,14 @@ def verify(repo_root=Path(".")):
         if not url_exists(pins[key]):
             print(f"FAIL: {key} not reachable: {pins[key]}", file=sys.stderr)
             return 1
-    app = pins.get("UOS_APP_VERSION", "")
-    if not re.fullmatch(r"\d+\.\d+\.\d+-\d+-\d+", app):
-        print(f"FAIL: UOS_APP_VERSION is not a full dpkg version: {app!r}", file=sys.stderr)
-        return 1
-    print(f"ok: {pins['UOS_VERSION']} app {app}")
+    # UOS_APP_VERSION is required; the upgrade variant's starting app only where
+    # a lane builds one.
+    for key in APP_VERSION_KEYS:
+        app = pins.get(key, "")
+        if (app or key == "UOS_APP_VERSION") and not re.fullmatch(r"\d+\.\d+\.\d+-\d+-\d+", app):
+            print(
+                f"FAIL: {key} in {pins_file} is not a full dpkg version: {app!r}", file=sys.stderr
+            )
+            return 1
+    print(f"ok: {pins_file}: {pins['UOS_VERSION']} app {pins['UOS_APP_VERSION']}")
     return 0

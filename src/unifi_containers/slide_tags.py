@@ -7,32 +7,43 @@ import re
 import subprocess
 import sys
 
-#: The unqualified names, which only the highest stable release carries.
+from unifi_containers import release
+
+#: Every unqualified name any product slides, and the variant it tracks.
 GLOBAL_TRACKS = {
-    "latest": "base",
-    "sim": "sim",
-    "seeded": "seeded",
+    name: variant for table in release.GLOBALS.values() for name, variant in table.items()
 }
 
-#: `10.4.57`, `10.4.57-sim`, `10.4.57-seeded`. Build numbers are a
-#: git concept and never reach a registry, so a `-2` here is a mistake.
-VERSION_TAG_RE = re.compile(r"^\d+\.\d+\.\d+(?:-(?:sim|seeded))?$")
+#: Version-tag suffix -> variant, longest first so `-rc-seeded` is not read as
+#: `-seeded`.
+SUFFIXES = sorted(
+    {
+        suffix: variant for table in release.VARIANTS.values() for variant, suffix in table.items()
+    }.items(),
+    key=lambda item: -len(item[0]),
+)
+
+#: `10.4.57`, `10.4.57-sim`, `6.0.21-rc-upgrade`. Build numbers are a git
+#: concept and never reach a registry, so a `-2` here is a mistake.
+VERSION_TAG_RE = re.compile(r"^\d+\.\d+\.\d+(?P<suffix>(?:-[a-z]+)*)$")
+
+VARIANT_NAMES = sorted({variant for table in release.VARIANTS.values() for variant in table})
 
 
 def variant_for(name):
     """Which pushed digest a tag name should track."""
     if name in GLOBAL_TRACKS:
         return GLOBAL_TRACKS[name]
-    if not VERSION_TAG_RE.match(name):
-        raise ValueError(
-            f"unknown sliding tag {name!r}; expected one of "
-            f"{', '.join(sorted(GLOBAL_TRACKS))}, or <version>[-sim|-seeded]"
-        )
-    if name.endswith("-sim"):
-        return "sim"
-    if name.endswith("-seeded"):
-        return "seeded"
-    return "base"
+    match = VERSION_TAG_RE.match(name)
+    suffix = match.group("suffix") if match else None
+    for known, variant in SUFFIXES:
+        if suffix == known:
+            return variant
+    raise ValueError(
+        f"unknown sliding tag {name!r}; expected one of "
+        f"{', '.join(sorted(GLOBAL_TRACKS))}, or <version> plus one of "
+        f"{', '.join(repr(suffix) for suffix, _ in SUFFIXES)}"
+    )
 
 
 def imagetools_create(image, tag, digest):
@@ -68,14 +79,16 @@ def slide(image, names, digests, create=imagetools_create, out=print):
     return moved
 
 
-def apply(image, tags, base=None, sim=None, seeded=None):
-    """Point each sliding name at the digest of the variant it tracks."""
+def apply(image, tags, **digests):
+    """Point each sliding name at the digest of the variant it tracks.
+
+    `digests` is variant -> digest, e.g. base=sha256:..., upgrade=sha256:...
+    """
     names = tags.split()
     if not names:
         print("no sliding tags to move")
         return 0
 
-    digests = {"base": base, "sim": sim, "seeded": seeded}
     try:
         moved = slide(image, names, digests)
     except (RuntimeError, ValueError) as exc:

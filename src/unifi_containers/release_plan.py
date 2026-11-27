@@ -16,7 +16,7 @@ class Plan:
     pinned: str
     #: The newest build of this upstream version on this channel.
     newest_build: bool
-    #: The highest stable release of this product. Always False for an RC.
+    #: The highest release of this product, which carries its floating names.
     top: bool
 
 
@@ -54,12 +54,14 @@ def emit(plan, stream):
     """
     rel = plan.release
     version = release.version_tags(rel) if plan.newest_build else {}
+    variants = release.VARIANTS[rel.product]
     values = [
         ("publish", "true" if plan.newest_build else "false"),
         ("image", rel.image),
-        ("push_base", version.get("base", "")),
-        ("push_sim", version.get("sim", "")),
-        ("push_seeded", version.get("seeded", "")),
+        # Which variants this product builds, so a workflow loops instead of
+        # hard-coding a list one product does not have.
+        ("variants", " ".join(variants) if plan.newest_build else ""),
+        *[(f"push_{variant}", version.get(variant, "")) for variant in variants],
         ("globals", " ".join(release.global_tags(rel, plan.top)) if plan.newest_build else ""),
         # Reporting only. Never a push target -- it carries the build number.
         ("build", rel.version),
