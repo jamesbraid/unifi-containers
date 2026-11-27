@@ -126,9 +126,18 @@ def test_api_key_status_sends_the_header_to_the_classic_dialect(httpserver):
     # console.
     httpserver.expect_request(
         "/proxy/network/api/s/default/stat/device", method="GET", headers={"X-API-KEY": "k"}
-    ).respond_with_json({"data": []})
+    ).respond_with_json({"meta": {"rc": "ok"}, "data": []})
     assert Ucore(httpserver.url_for("")).api_key_status("k") == 200
     httpserver.check()
+
+
+def test_the_consoles_html_shell_is_no_verdict_on_the_key(httpserver):
+    # A 200 that is the console's own page, not the Network app's JSON: the
+    # app is still starting, so this says nothing about the key yet.
+    httpserver.expect_request("/proxy/network/api/s/default/stat/device").respond_with_data(
+        "<!doctype html><html></html>", content_type="text/html"
+    )
+    assert Ucore(httpserver.url_for("")).api_key_status("k") == 0
 
 
 # --- ULP (identity service :9080) ---

@@ -5,7 +5,7 @@ does not own X-API-KEY: unifi-core only reads the header and delegates
 verification, so minting lives in `ulp`.
 """
 
-from ..http import DEFAULT_TIMEOUT, json_request
+from ..http import DEFAULT_TIMEOUT, NO_VERDICT, json_request
 
 #: The classic dialect proxied through UOS — what a production client calls.
 CLASSIC_PROXY = "/proxy/network/api/s/{site}/stat/device"
@@ -79,6 +79,12 @@ class Ucore:
     def api_key_status(self, api_key, path=None, site="default", timeout=8):
         """HTTP status of an X-API-KEY request against the proxied dialect."""
         target = path or CLASSIC_PROXY.format(site=site)
-        return json_request(
-            self._url(target), headers={"X-API-KEY": api_key}, timeout=timeout
-        ).status
+        response = json_request(self._url(target), headers={"X-API-KEY": api_key}, timeout=timeout)
+        # While the Network app is starting, the console answers every
+        # /proxy/network path with its own HTML app shell and a 200 — measured
+        # on a restored volume, where it read as ready ~a minute early. That is
+        # not an answer about the key, so it is no verdict until the app's own
+        # JSON envelope comes back.
+        if response.ok and "meta" not in response.json():
+            return NO_VERDICT
+        return response.status

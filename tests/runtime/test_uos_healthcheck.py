@@ -84,7 +84,7 @@ def test_seeded_checks_cheapest_first_and_login_last(httpserver, tmp_path):
     # login. Either one out of order fails the server permanently.
     httpserver.expect_ordered_request(
         KEY_PROBE, method="GET", headers={"X-API-KEY": "good-key"}
-    ).respond_with_json({"data": []})
+    ).respond_with_json({"meta": {"rc": "ok"}, "data": []})
     httpserver.expect_ordered_request("/api/auth/login", method="POST").respond_with_data("")
 
     assert healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile))
@@ -132,7 +132,9 @@ def test_seeded_without_a_key_file_is_the_login_alone(httpserver):
 def test_seeded_is_unhealthy_when_the_login_is_rejected(httpserver, tmp_path):
     keyfile = tmp_path / "api-key"
     keyfile.write_text("good-key\n")
-    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json({"data": []})
+    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json(
+        {"meta": {"rc": "ok"}, "data": []}
+    )
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data(status=401)
 
     assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile))

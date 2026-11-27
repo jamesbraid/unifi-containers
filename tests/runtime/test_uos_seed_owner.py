@@ -191,7 +191,9 @@ def test_a_console_that_never_completes_setup_fails_after_five_tries(httpserver,
 
 
 def test_key_check_accepts_a_200(httpserver, logged, nap):
-    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json({"data": []})
+    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json(
+        {"meta": {"rc": "ok"}, "data": []}
+    )
     ucore, _ = clients(httpserver)
     assert uos_owner.key_check(ucore, "k", logged.append, sleep=nap.append) == uos_owner.KEY_OK
     httpserver.check()
@@ -211,7 +213,9 @@ def test_key_check_keeps_waiting_through_a_slow_boot(httpserver, logged, nap):
     # 502 while the Network App comes up is not a verdict on the key.
     for _ in range(2):
         httpserver.expect_oneshot_request(KEY_PROBE, method="GET").respond_with_data(status=502)
-    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json({"data": []})
+    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json(
+        {"meta": {"rc": "ok"}, "data": []}
+    )
     ucore, _ = clients(httpserver)
     assert uos_owner.key_check(ucore, "k", logged.append, sleep=nap.append) == uos_owner.KEY_OK
     assert nap == [uos_owner.POLL_SECONDS] * 2
@@ -246,7 +250,7 @@ def test_a_working_existing_key_is_reused_not_re_minted(httpserver, tmp_path, lo
     # 500 that check() raises.
     httpserver.expect_request(
         KEY_PROBE, method="GET", headers={"X-API-KEY": "already-good"}
-    ).respond_with_json({"data": []})
+    ).respond_with_json({"meta": {"rc": "ok"}, "data": []})
     ulp_info(httpserver, is_setuped=True, owner=OWNER_ID)
     ucore, ulp = clients(httpserver)
 
@@ -263,7 +267,9 @@ def test_a_rejected_existing_key_is_replaced(httpserver, tmp_path, logged, nap):
     keyfile = tmp_path / "api-key"
     keyfile.write_text("stale\n")
     httpserver.expect_oneshot_request(KEY_PROBE, method="GET").respond_with_data(status=401)
-    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json({"data": []})
+    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json(
+        {"meta": {"rc": "ok"}, "data": []}
+    )
     ulp_info(httpserver, is_setuped=True, owner=OWNER_ID)
     httpserver.expect_request(MINT_PATH, method="POST").respond_with_json(
         {"data": {"full_api_key": "freshly-minted"}}
@@ -339,7 +345,9 @@ def test_a_missing_owner_id_fails_rather_than_minting_at_nobody(httpserver, tmp_
 
 def test_the_mint_names_the_key(httpserver, tmp_path, logged, nap):
     keyfile = tmp_path / "api-key"
-    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json({"data": []})
+    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json(
+        {"meta": {"rc": "ok"}, "data": []}
+    )
     ulp_info(httpserver, is_setuped=True, owner=OWNER_ID)
     # The name is matched, so minting an unnamed key finds no handler.
     httpserver.expect_request(MINT_PATH, method="POST", json={"name": "harness"}).respond_with_json(
@@ -381,7 +389,9 @@ def test_a_fresh_console_gets_an_owner_and_a_proven_key(httpserver, tmp_path, lo
     httpserver.expect_request(MINT_PATH, method="POST").respond_with_json(
         {"data": {"full_api_key": "end-to-end"}}
     )
-    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json({"data": []})
+    httpserver.expect_request(KEY_PROBE, method="GET").respond_with_json(
+        {"meta": {"rc": "ok"}, "data": []}
+    )
     ucore, ulp = clients(httpserver)
 
     rc = uos_owner.run(
