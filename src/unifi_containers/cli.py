@@ -148,6 +148,9 @@ def make_migrated_cmd(
     upgrade_image: str = typer.Argument(..., help="an -upgrade variant image"),
     out: Optional[Path] = typer.Argument(None),
     zbf: bool = typer.Option(False, "--zbf", help="convert to zone-based firewall first"),
+    emu_image: Optional[str] = typer.Option(
+        None, "--emu-image", help="a unifi-emu image to adopt devices from"
+    ),
 ):
     """Boot the upgrade variant, seed the fixture, upgrade in place, snapshot the volume."""
-    raise typer.Exit(make_migrated.build(upgrade_image, out, zbf=zbf))
+    raise typer.Exit(make_migrated.build(upgrade_image, out, zbf=zbf, emu_image=emu_image))

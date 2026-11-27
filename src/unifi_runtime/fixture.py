@@ -24,6 +24,7 @@ only in the -seeded and -upgrade variants.
 import json
 import os
 import sys
+import time
 
 from . import http
 from .env import KEY_FILE
@@ -126,6 +127,13 @@ def create(console, collection, payload, url=None):
     return item
 
 
+def existing_wan(console, group):
+    for network in items_of(console, "networkconf"):
+        if network.get("purpose") == "wan" and network.get("wan_networkgroup") == group:
+            return network
+    return None
+
+
 def zone_by_key(console, key):
     for zone in items_of(console, "firewall_zone"):
         if zone.get("zone_key") == key:
@@ -145,21 +153,28 @@ def seed(console, zbf=False):
         made[f"{collection}:{payload[COLLECTIONS[collection][1]]}"] = item["_id"]
         return item
 
-    # A seeded site has no WAN, and NAT, port forwards and traffic routes all
-    # need one. The second WAN is disabled on purpose: consoles have been seen
-    # with it enabled after the upgrade, and this records whether the
-    # migration is what does it.
-    wan = add(
-        "networkconf",
-        {
-            "name": "fx-wan",
-            "purpose": "wan",
-            "enabled": True,
-            "wan_networkgroup": "WAN",
-            "wan_type": "dhcp",
-            "wan_type_v6": "disabled",
-        },
-    )
+    # NAT, port forwards and traffic routes all need a WAN. A site with an
+    # adopted gateway already has one ("Internet 1"), and a second WAN of the
+    # same group is refused, so that one is used. A site without a gateway has
+    # none, and gets fx-wan. The second WAN is disabled on purpose: consoles
+    # have been seen with it enabled after the upgrade, and this records
+    # whether the migration is what does it.
+    wan = existing_wan(console, "WAN")
+    if wan is not None:
+        made[f"networkconf:{wan['name']}"] = wan["_id"]
+        print(f"    {'networkconf':<16} {wan['name']:<22} {wan['_id']} (the gateway's)", flush=True)
+    else:
+        wan = add(
+            "networkconf",
+            {
+                "name": "fx-wan",
+                "purpose": "wan",
+                "enabled": True,
+                "wan_networkgroup": "WAN",
+                "wan_type": "dhcp",
+                "wan_type_v6": "disabled",
+            },
+        )
     add(
         "networkconf",
         {
@@ -359,7 +374,8 @@ def snapshot(console):
     return out
 
 
-def seeded_items(items, collection):
+def seeded_items(items, collection, ids=()):
+    """The fixture's items: named fx-, every device, and anything recorded in `ids`."""
     _, field = COLLECTIONS[collection]
     if not isinstance(items, list):
         return {}
@@ -368,25 +384,44 @@ def seeded_items(items, collection):
         name = str(item.get(field, ""))
         if collection == "static_dns":
             name = f"{name}/{item.get('record_type')}"
-        if collection == "device" or name.startswith(PREFIX) or name.startswith("fx."):
+        if (
+            collection == "device"
+            or name.startswith(PREFIX)
+            or name.startswith("fx.")
+            or item.get("_id") in ids
+        ):
             named[name] = item
     return named
 
 
-def compare(before, after, mapping):
-    """Per seeded object: old id, new id, what the migrator recorded, and the watched fields."""
+def compare(before, after, mapping, seeded_ids=()):
+    """Per seeded object: old id, new id, what the migrator recorded, and the watched fields.
+
+    `seeded_ids` are pre-upgrade ids the seed recorded but did not name, like a
+    gateway's own WAN. After the upgrade they are found by name.
+    """
     by_source = {row["source"]: row for row in mapping}
+    seeded_ids = set(seeded_ids)
+    names = {
+        name
+        for collection in COLLECTIONS
+        for name in seeded_items(before.get(collection), collection, seeded_ids)
+    }
     ids_before = {
         item["_id"]: (collection, name)
         for collection in COLLECTIONS
-        for name, item in seeded_items(before.get(collection), collection).items()
+        for name, item in seeded_items(before.get(collection), collection, seeded_ids).items()
     }
     report: dict[str, list] = {
         key: [] for key in ("objects", "unmapped", "mismatched", "references", "watched")
     }
     for collection in COLLECTIONS:
-        old = seeded_items(before.get(collection), collection)
-        new = seeded_items(after.get(collection), collection)
+        old = seeded_items(before.get(collection), collection, seeded_ids)
+        new = {
+            name: item
+            for name, item in _by_name(after.get(collection), collection).items()
+            if name in names
+        }
         for name in sorted(set(old) | set(new)):
             was, now = old.get(name, {}), new.get(name, {})
             row = by_source.get(was.get("_id"))
@@ -429,6 +464,12 @@ def compare(before, after, mapping):
     return report
 
 
+def _by_name(items, collection):
+    return seeded_items(
+        items, collection, {i.get("_id") for i in items or [] if isinstance(i, dict)}
+    )
+
+
 def _old_ids(value, ids_before):
     """Pre-upgrade ids still present anywhere inside `value`."""
     found = set()
@@ -467,7 +508,32 @@ def console_from_key(path=KEY_FILE):
         raise FixtureError(f"no API key at {path}: this needs a -seeded or -upgrade image") from exc
 
 
-USAGE = "usage: python3 -m unifi_runtime.fixture seed [--zbf] | report <label> | compare"
+USAGE = (
+    "usage: python3 -m unifi_runtime.fixture "
+    "seed [--zbf] | report <label> | compare | wait-devices <count>"
+)
+
+#: Adoption takes ~30s a device; re-informing after the upgrade about as long.
+DEVICE_TIMEOUT = 600
+
+
+def wait_devices(console, count, timeout=DEVICE_TIMEOUT, clock=None, sleep=None):
+    """Block until `count` devices are adopted and connected (state 1)."""
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    deadline = clock() + timeout
+    while True:
+        try:
+            connected = [d for d in items_of(console, "device") if d.get("state") == 1]
+        except FixtureError:
+            # The app restarts across an upgrade; a refused read is not a verdict.
+            connected = []
+        if len(connected) >= count:
+            print(f"==> {len(connected)} devices connected", flush=True)
+            return connected
+        if clock() > deadline:
+            raise FixtureError(f"{len(connected)}/{count} devices connected after {timeout}s")
+        sleep(5)
 
 
 def main(argv=None):
@@ -482,13 +548,17 @@ def main(argv=None):
             write_json(SEEDED, {"flavour": "zbf" if zbf else "default", "ids": made})
         elif argv[:1] == ["report"] and len(argv) == 2:
             write_json(f"{OUT_DIR}/fixture-{argv[1]}.json", snapshot(console_from_key()))
+        elif argv[:1] == ["wait-devices"] and len(argv) == 2 and argv[1].isdigit():
+            wait_devices(console_from_key(), int(argv[1]))
         elif argv == ["compare"]:
+            seeded = read_json(SEEDED)
             report = compare(
                 read_json(OUT_DIR + "/fixture-before.json"),
                 read_json(OUT_DIR + "/fixture-after.json"),
                 read_json(MAPPING),
+                seeded_ids=seeded["ids"].values(),
             )
-            report["seeded"] = read_json(SEEDED)
+            report["seeded"] = seeded
             write_json(REPORT, report)
             print(
                 "==> {} objects, {} unmapped, {} mismatched, {} watched fields changed".format(

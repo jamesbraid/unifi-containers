@@ -71,7 +71,9 @@ minute with egress, or six without.
 The fixture site is one of everything the migration re-keys: two WANs (the
 second disabled), a VLAN, a WLAN, an AP group, a user group, a port profile, a
 firewall group, static DNS, a port forward, NAT, a traffic route, and clients
-with reserved addresses. Seed it yourself on the upgrade variant with
+with reserved addresses. The migrated variants also carry an emulated AP,
+switch and gateway, adopted on 10.x and re-keyed by the upgrade. They are
+offline in the image until something informs as them again. Seed it yourself on the upgrade variant with
 `python3 -m unifi_runtime.fixture seed [--zbf]`. The migrated variants ship it
 already upgraded, with `/unifi/fixture-report.json` recording, for every
 seeded object, its old id, its new id and the migrator's mapping, which

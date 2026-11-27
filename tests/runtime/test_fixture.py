@@ -110,3 +110,34 @@ def test_old_ids_are_found_inside_nested_references():
 def test_unknown_command_is_a_usage_error():
     assert fixture.main(["sideways"]) == 2
     assert fixture.main(["seed", "--everything"]) == 2
+
+
+class DeviceConsole:
+    def __init__(self, polls):
+        self.polls = iter(polls)
+
+    def items(self, url):
+        result = next(self.polls)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def test_wait_devices_returns_once_enough_are_connected():
+    polls = [
+        [],
+        fixture.FixtureError("app restarting"),
+        [{"state": 1}, {"state": 2}],
+        [{"state": 1}] * 2,
+    ]
+    connected = fixture.wait_devices(DeviceConsole(polls), 2, sleep=lambda s: None)
+    assert len(connected) == 2
+
+
+def test_wait_devices_gives_up_saying_how_many_made_it():
+    ticks = iter(range(0, 10_000, 100))
+    console = DeviceConsole([[{"state": 1}]] * 100)
+    with pytest.raises(fixture.FixtureError, match="1/3 devices"):
+        fixture.wait_devices(
+            console, 3, timeout=300, clock=lambda: next(ticks), sleep=lambda s: None
+        )

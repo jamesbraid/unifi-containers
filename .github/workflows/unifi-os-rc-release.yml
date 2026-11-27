@@ -101,10 +101,11 @@ jobs:
         if: steps.ver.outputs.publish == 'true'
         run: |
           set -euo pipefail
-          uv run -p 3.13 unifi-containers make-migrated uos:upgrade
+          . ./unifi-os/pins-rc.env
+          uv run -p 3.13 unifi-containers make-migrated uos:upgrade --emu-image "$UNIFI_EMU_IMAGE"
           docker build --build-arg BASE_IMAGE=uos:seeded --build-arg FIXTURE=default \
             -t uos:migrated unifi-os/migrated/
-          uv run -p 3.13 unifi-containers make-migrated uos:upgrade --zbf
+          uv run -p 3.13 unifi-containers make-migrated uos:upgrade --zbf --emu-image "$UNIFI_EMU_IMAGE"
           docker build --build-arg BASE_IMAGE=uos:seeded --build-arg FIXTURE=zbf \
             -t uos:migrated_zbf unifi-os/migrated/
 
