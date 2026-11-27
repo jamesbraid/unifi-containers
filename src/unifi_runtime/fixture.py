@@ -47,6 +47,7 @@ COLLECTIONS = {
     "portconf": (V1 + "/rest/portconf", "name"),
     "firewallgroup": (V1 + "/rest/firewallgroup", "name"),
     "portforward": (V1 + "/rest/portforward", "name"),
+    "dynamicdns": (V1 + "/rest/dynamicdns", "host_name"),
     "user": (V1 + "/rest/user", "name"),
     "apgroup": (V2 + "/apgroups", "name"),
     "static_dns": (V2 + "/static-dns", "key"),
@@ -72,6 +73,9 @@ REFERENCES = {
 WATCHED = {
     "user": ("use_fixedip", "fixed_ip"),
     "networkconf": ("enabled",),
+    # A list on 10.6.109; a fresh write on 11.0.104 reads back as the string
+    # Java's List.toString renders. Watched for whether the upgrade does it too.
+    "dynamicdns": ("options",),
 }
 
 EMPTY_FILTER = {
@@ -204,6 +208,18 @@ def seed(console, zbf=False):
             "dhcpd_start": "10.97.1.6",
             "dhcpd_stop": "10.97.1.254",
             "dhcpd_leasetime": 7200,
+        },
+    )
+    add(
+        "dynamicdns",
+        {
+            "interface": "wan",
+            "service": "dyndns",
+            "host_name": "fx-ddns.example.com",
+            "login": "fx-login",
+            "x_password": "fx-secret",
+            "server": "members.dyndns.org",
+            "options": ["opt1=val1", "opt2=val2"],
         },
     )
     apgroup = add("apgroup", {"name": "fx-apg", "device_macs": []})
