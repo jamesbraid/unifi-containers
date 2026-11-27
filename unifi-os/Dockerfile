@@ -35,7 +35,15 @@ LABEL org.opencontainers.image.source="https://github.com/jamesbraid/unifi-conta
 # the healthchecks and the owner seed are all `python3 -m` invocations of
 # the package below. Debian 11 ships python 3.9.2 with no pip, so the
 # package is stdlib-only by construction.
-ENV APP_MODEL=UOSSERVER \
+#
+# container=docker is how systemd learns it is in a container; Docker, unlike
+# podman (the vendor's own launcher), does not set it. Without it systemd's
+# final shutdown remounts / read-only, which the overlay keeps across
+# `docker restart`, so the second boot dies at its first write. Docker's
+# AppArmor profile used to deny that remount by accident; UniFi OS 6 needs the
+# profile lifted.
+ENV container=docker \
+    APP_MODEL=UOSSERVER \
     PRODUCT_NAME=uosserver \
     APP_VERSION=${UOS_VERSION} \
     PYTHONPATH=/usr/local/lib/unifi-containers \
