@@ -2,7 +2,7 @@
 
 import pytest
 
-from unifi_runtime import fixture
+from unifi_runtime import fixture, http
 
 OLD_LAN = "6b099edf37187d91bbcb9430"
 NEW_LAN = "336c35cf-b269-42cd-9001-db0197f0ebc8"
@@ -141,3 +141,77 @@ def test_wait_devices_gives_up_saying_how_many_made_it():
         fixture.wait_devices(
             console, 3, timeout=300, clock=lambda: next(ticks), sleep=lambda s: None
         )
+
+
+# --- adoption ------------------------------------------------------------
+
+
+class Fleet:
+    """A controller's device docs, scripted per adopt sent."""
+
+    def __init__(self, macs, on_adopt):
+        self.docs = {mac: {"mac": mac, "state": 2, "adopted": False} for mac in macs}
+        self.on_adopt = on_adopt
+        self.adopts = []
+
+    def items(self, url):
+        return list(self.docs.values())
+
+    def request(self, method, url, payload=None):
+        mac = payload["mac"]
+        self.adopts.append(mac)
+        self.docs[mac].update(self.on_adopt(mac, self.adopts.count(mac)))
+        return http.Response(200, b'{"meta":{"rc":"ok"}}')
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_an_adopt_lost_at_state_9_is_sent_again_after_the_wait():
+    # Measured: accepted, doc adopted=true state 9, never provisioned. The
+    # second adopt recovers it.
+    def on_adopt(mac, n):
+        return {"adopted": True, "state": 9 if n == 1 else 1}
+
+    fleet, clock = Fleet(["aa", "bb"], lambda m, n: {"adopted": True, "state": 1}), Clock()
+    fleet.on_adopt = lambda mac, n: (
+        on_adopt(mac, n) if mac == "aa" else {"adopted": True, "state": 1}
+    )
+    fixture.adopt(fleet, 2, clock=clock, sleep=clock.sleep)
+    assert fleet.adopts.count("aa") == 2 and fleet.adopts.count("bb") == 1
+    assert clock.now >= fixture.READOPT_AFTER
+
+
+def test_a_provisioning_device_is_not_restarted_by_a_re_adopt():
+    fleet, clock = Fleet(["aa"], lambda m, n: {"adopted": True, "state": 5}), Clock()
+    with pytest.raises(fixture.FixtureError, match="not all connected"):
+        fixture.adopt(fleet, 1, timeout=600, clock=clock, sleep=clock.sleep)
+    assert fleet.adopts == ["aa"]
+
+
+def test_re_adopts_are_bounded_and_the_failure_names_the_device():
+    fleet, clock = Fleet(["aa"], lambda m, n: {"adopted": True, "state": 9}), Clock()
+    with pytest.raises(fixture.FixtureError, match="aa=state=9,adopted=True,adopts sent: 4"):
+        fixture.adopt(fleet, 1, timeout=3600, clock=clock, sleep=clock.sleep)
+    assert len(fleet.adopts) == 1 + fixture.READOPT_LIMIT
+
+
+def test_adoption_waits_for_the_whole_fleet_to_be_seen():
+    fleet, clock = Fleet([], lambda m, n: {}), Clock()
+    with pytest.raises(fixture.FixtureError, match="0/3 devices seen"):
+        fixture.adopt(fleet, 3, timeout=60, clock=clock, sleep=clock.sleep)
+
+
+def test_nothing_is_adopted_until_the_whole_fleet_is_pending():
+    fleet, clock = Fleet(["aa"], lambda m, n: {"adopted": True, "state": 1}), Clock()
+    with pytest.raises(fixture.FixtureError, match="1/2 devices seen"):
+        fixture.adopt(fleet, 2, timeout=60, clock=clock, sleep=clock.sleep)
+    assert fleet.adopts == []
