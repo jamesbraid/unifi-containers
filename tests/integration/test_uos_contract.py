@@ -6,11 +6,21 @@ arrive produces a container that boots and then misbehaves somewhere unrelated.
 The entrypoint is replaced with `sleep`, so this costs seconds not a systemd boot.
 """
 
+import json
+
+import docker
 import pytest
 
 from unifi_containers import testing
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+@pytest.fixture(scope="module")
+def label(host_config):
+    # host_config has booted the image, so it is local by now.
+    image = docker.from_env().images.get(testing.UOS_SIM_IMAGE)
+    return image.labels[testing.RUNTIME_LABEL]
 
 
 @pytest.fixture(scope="module")
@@ -29,6 +39,14 @@ def test_the_container_is_not_privileged(host_config):
     # A capability list is only a contract while --privileged is off; with it on,
     # dropping and adding capabilities means nothing.
     assert host_config["Privileged"] is False
+
+
+def test_apparmor_is_lifted_and_nothing_else(host_config):
+    assert host_config["SecurityOpt"] == list(testing.UOS_SECURITY_OPT)
+
+
+def test_the_image_publishes_the_contract_the_harness_applies(label):
+    assert json.loads(label) == testing.runtime_contract()
 
 
 def test_systemd_gets_the_host_cgroup_namespace_and_a_writable_cgroupfs(host_config):

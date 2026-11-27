@@ -29,6 +29,10 @@ from unifi_runtime.seed import network_wizard
 
 #: systemd is PID 1 in the UOS images and will not boot without every one of
 #: these. A missing capability shows up as unrelated misbehaviour, not a failed start.
+#:
+#: SETPCAP is for UniFi OS 6's systemd 257: without it the unit executor cannot
+#: switch user (dbus exits 217/USER, logind and journald 218/CAPABILITIES) and
+#: unifi-core never starts. UniFi OS 5 boots with or without it.
 UOS_CAPS = (
     "SYS_ADMIN",
     "NET_ADMIN",
@@ -46,7 +50,14 @@ UOS_CAPS = (
     "SYS_RESOURCE",
     "AUDIT_WRITE",
     "MKNOD",
+    "SETPCAP",
 )
+
+#: systemd 257 runs its generators in a sandbox that first remounts / as
+#: MS_SLAVE. Docker's default AppArmor profile denies mount, so PID 1 exits 255
+#: before printing a line. This lifts the profile and nothing else: the
+#: container stays unprivileged, and on a host without AppArmor it is a no-op.
+UOS_SECURITY_OPT = ("apparmor=unconfined",)
 
 #: mountpoint -> mount options, the way docker-py wants them.
 UOS_TMPFS = {
@@ -58,6 +69,25 @@ UOS_TMPFS = {
 }
 
 CGROUPFS = "/sys/fs/cgroup"
+
+#: Where the images publish this contract, so a harness in any language can
+#: read it from the image it pulled instead of keeping its own copy.
+RUNTIME_LABEL = "org.unifi-containers.runtime"
+
+
+def runtime_contract() -> dict[str, Any]:
+    """The contract as the runtime label carries it. Bump `schema` on a breaking change."""
+    return {
+        "schema": 1,
+        "cap_drop": ["ALL"],
+        "cap_add": list(UOS_CAPS),
+        "security_opt": list(UOS_SECURITY_OPT),
+        "cgroupns": "host",
+        "volumes": {CGROUPFS: {"bind": CGROUPFS, "mode": "rw"}},
+        "tmpfs": dict(UOS_TMPFS),
+        "data_volume": "/unifi",
+        "stop_signal": "SIGRTMIN+3",
+    }
 
 
 # --- image pins -------------------------------------------------------
@@ -124,7 +154,13 @@ def uos_container(image: str, **run_kwargs: Any) -> DockerContainer:
     container.with_volume_mapping(CGROUPFS, CGROUPFS, "rw")
     for path, options in UOS_TMPFS.items():
         container.with_tmpfs_mount(path, options)
-    container.with_kwargs(cgroupns="host", cap_drop=["ALL"], cap_add=list(UOS_CAPS), **run_kwargs)
+    container.with_kwargs(
+        cgroupns="host",
+        cap_drop=["ALL"],
+        cap_add=list(UOS_CAPS),
+        security_opt=list(UOS_SECURITY_OPT),
+        **run_kwargs,
+    )
     return container
 
 
