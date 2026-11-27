@@ -90,8 +90,11 @@ class Console:
     def __init__(self, key):
         self.headers = {"X-API-KEY": key}
 
+    def request(self, method, url, payload=None):
+        return http.json_request(url, method, payload, headers=self.headers, timeout=30)
+
     def call(self, method, url, payload=None):
-        response = http.json_request(url, method, payload, headers=self.headers, timeout=30)
+        response = self.request(method, url, payload)
         if not response.ok:
             raise FixtureError(f"{method} {url} -> {response.status}: {response.text[:300]}")
         return response.json()
@@ -510,11 +513,118 @@ def console_from_key(path=KEY_FILE):
 
 USAGE = (
     "usage: python3 -m unifi_runtime.fixture "
-    "seed [--zbf] | report <label> | compare | wait-devices <count>"
+    "seed [--zbf] | report <label> | compare | wait-devices <count> | adopt <count>"
 )
 
 #: Adoption takes ~30s a device; re-informing after the upgrade about as long.
 DEVICE_TIMEOUT = 600
+
+
+# --- adoption ------------------------------------------------------------
+#
+# Ported from ubitofu's tests/controllertest/adopt.py, timings included: the
+# device must exist before it is adopted, an adopt takes tens of seconds and
+# re-sending it restarts the process, and CannotAdopt against a seconds-old
+# pending doc means "not yet". One case is added. Measured on 10.6.109 (1 run
+# in 4), an accepted adopt can be lost: the doc reads adopted=true, state 9,
+# while the controller answers the device's informs with 404 and never queues
+# its mgmt_cfg. ubitofu never re-sends to an adopted doc, so that device would
+# sit until the deadline. State 9 is INFORM_ERROR in the 10.6.109 device-state
+# enum, not a rejection. Here a doc stuck at 9 past READOPT_AFTER is adopted
+# again, at most READOPT_LIMIT times, and nothing is adopted until the whole
+# fleet is pending.
+
+POLL = 6.0
+READOPT_AFTER = 90.0
+READOPT_LIMIT = 3
+ADOPT_TIMEOUT = 600.0
+STATE_CONNECTED = 1
+STATE_ADOPTION_FAILED = 9
+_RETRYABLE_ADOPT = ("cannotadopt",)
+
+
+def devices_by_mac(console):
+    return {str(d.get("mac", "")).lower(): d for d in items_of(console, "device")}
+
+
+def send_adopt(console, mac):
+    """'' when accepted, the message when it is the retryable kind; raises otherwise."""
+    response = console.request("POST", V1 + "/cmd/devmgr", {"cmd": "adopt", "mac": mac})
+    meta = response.json().get("meta") or {}
+    if meta.get("rc") == "ok":
+        return ""
+    message = str(meta.get("msg", "")) or f"HTTP {response.status}"
+    if any(term in message.lower() for term in _RETRYABLE_ADOPT):
+        return message
+    raise FixtureError(f"adopt {mac} rejected: {meta or response.text[:200]}")
+
+
+def _connected(doc):
+    return doc.get("state") == STATE_CONNECTED and bool(doc.get("adopted"))
+
+
+def _describe(mac, doc, sent):
+    if doc is None:
+        return f"{mac}=absent (adopts sent: {sent})"
+    return "{}=state={!r},adopted={},adopts sent: {}".format(
+        mac, doc.get("state"), bool(doc.get("adopted")), sent
+    )
+
+
+def adopt(console, count, timeout=ADOPT_TIMEOUT, clock=time.monotonic, sleep=time.sleep):
+    """Adopt `count` informing devices and block until all of them are connected."""
+    deadline = clock() + timeout
+    issued: dict[str, float] = {}
+    sent: dict[str, int] = {}
+    rejected: dict[str, str] = {}
+    while True:
+        try:
+            seen = devices_by_mac(console)
+        except FixtureError:
+            seen = {}
+        want = sorted(seen)
+        pending = [m for m in want if not _connected(seen[m])]
+        if len(want) >= count and not pending:
+            print(f"==> {len(want)} devices adopted and connected", flush=True)
+            return
+        now = clock()
+        # Nothing is adopted until the whole fleet is informing: the one lost
+        # adopt was issued the second the console came up, and every run that
+        # waited for all devices to be pending first adopted cleanly.
+        ready = len(want) >= count or sent
+        for mac in pending if ready else ():
+            doc = seen[mac]
+            last = issued.get(mac)
+            stale = last is None or now - last >= READOPT_AFTER
+            lost = doc.get("adopted") and doc.get("state") == STATE_ADOPTION_FAILED
+            if doc.get("adopted") and not lost:
+                issued[mac] = now  # provisioning; re-sending would restart it
+                continue
+            if not stale:
+                continue
+            if sent.get(mac, 0) > READOPT_LIMIT:
+                raise FixtureError(
+                    "gave up re-adopting "
+                    + _describe(mac, doc, sent[mac])
+                    + (f" last-rejection={rejected[mac]!r}" if mac in rejected else "")
+                )
+            message = send_adopt(console, doc.get("mac", mac))
+            if message:
+                # Retryable: again next poll, and not counted against the
+                # bound, which is for adopts the controller accepted and lost.
+                rejected[mac] = message
+                issued.pop(mac, None)
+                continue
+            sent[mac] = sent.get(mac, 0) + 1
+            print(f"    adopt {mac} (state {doc.get('state')}, attempt {sent[mac]})", flush=True)
+            issued[mac] = now
+        if clock() > deadline:
+            detail = ", ".join(_describe(m, seen.get(m), sent.get(m, 0)) for m in pending)
+            raise FixtureError(
+                f"{len(want)}/{count} devices seen, not all connected after {timeout}s: "
+                + (detail or "none informing")
+            )
+        sleep(POLL)
 
 
 def wait_devices(console, count, timeout=DEVICE_TIMEOUT, clock=None, sleep=None):
@@ -548,6 +658,8 @@ def main(argv=None):
             write_json(SEEDED, {"flavour": "zbf" if zbf else "default", "ids": made})
         elif argv[:1] == ["report"] and len(argv) == 2:
             write_json(f"{OUT_DIR}/fixture-{argv[1]}.json", snapshot(console_from_key()))
+        elif argv[:1] == ["adopt"] and len(argv) == 2 and argv[1].isdigit():
+            adopt(console_from_key(), int(argv[1]))
         elif argv[:1] == ["wait-devices"] and len(argv) == 2 and argv[1].isdigit():
             wait_devices(console_from_key(), int(argv[1]))
         elif argv == ["compare"]:

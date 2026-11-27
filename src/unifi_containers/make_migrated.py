@@ -40,9 +40,10 @@ def steps(zbf, devices=0):
     they do would record the reconnect, not the migration.
     """
     fixture = ["python3", "-m", "unifi_runtime.fixture"]
+    adopt = [fixture + ["adopt", str(devices)]] if devices else []
     wait = [fixture + ["wait-devices", str(devices)]] if devices else []
     return (
-        wait
+        adopt
         + [fixture + ["seed"] + (["--zbf"] if zbf else [])]
         + [fixture + ["report", "before"]]
         + [["python3", "-m", "unifi_runtime.upgrade"]]
@@ -52,16 +53,13 @@ def steps(zbf, devices=0):
 
 
 def emulator_args(console, models=DEVICE_MODELS):
-    """unifi-emu's command line: inform to the console, then adopt the fleet over :443."""
-    return [
-        "-models",
-        ",".join(models),
-        "-inform",
-        f"http://{console}:8080/inform",
-        "-adopt",
-        "-adopt-url",
-        f"https://{console}:443",
-    ]
+    """unifi-emu's command line: inform to the console, and nothing more.
+
+    Not `-adopt`: unifi-emu 0.6.0 adopts serially inside one deadline, so a
+    single lost adopt (measured, 1 run in 4) sank the whole fleet. The fixture
+    adopts from inside the console instead, with a per-device retry.
+    """
+    return ["-models", ",".join(models), "-inform", f"http://{console}:8080/inform"]
 
 
 def run_kwargs(contract):
@@ -75,7 +73,7 @@ def run_kwargs(contract):
     }
 
 
-def build(upgrade_image, out=None, zbf=False, emu_image=None):
+def build(upgrade_image, out=None, zbf=False, emu_image=None, emu_env=None):
     """Seed, upgrade and snapshot. Returns an exit status.
 
     With `emu_image`, a unifi-emu fleet is adopted before the seed and kept
@@ -115,7 +113,7 @@ def build(upgrade_image, out=None, zbf=False, emu_image=None):
                 name=emu,
                 detach=True,
                 network=network,
-                environment={"SIM_ADOPT_USERNAME": "admin", "SIM_ADOPT_PASSWORD": "admin"},
+                environment=emu_env or {},
             )
         for argv in steps(zbf, devices=len(DEVICE_MODELS) if emu_image else 0):
             print(f"==> {' '.join(argv[2:])}", flush=True)

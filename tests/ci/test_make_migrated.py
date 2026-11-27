@@ -31,7 +31,7 @@ def test_it_boots_under_the_contract_the_images_publish():
 def test_with_devices_each_report_waits_for_the_fleet():
     commands = [" ".join(argv[2:]) for argv in make_migrated.steps(zbf=False, devices=3)]
     assert commands == [
-        "unifi_runtime.fixture wait-devices 3",
+        "unifi_runtime.fixture adopt 3",
         "unifi_runtime.fixture seed",
         "unifi_runtime.fixture report before",
         "unifi_runtime.upgrade",
@@ -41,8 +41,8 @@ def test_with_devices_each_report_waits_for_the_fleet():
     ]
 
 
-def test_the_emulator_informs_and_adopts_over_the_consoles_own_ports():
+def test_the_emulator_only_informs_and_the_fixture_adopts():
     args = make_migrated.emulator_args("console")
     assert args[args.index("-inform") + 1] == "http://console:8080/inform"
-    assert args[args.index("-adopt-url") + 1] == "https://console:443"
     assert args[args.index("-models") + 1] == "U7PRO,USM8P,UXGENT"
+    assert "-adopt" not in args
