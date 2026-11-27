@@ -10,10 +10,13 @@ Set `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock`.
 
 from __future__ import annotations
 
+import datetime
 import io
 import os
+import re
 import sys
 import tarfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -225,10 +228,64 @@ def booted(container: DockerContainer, timeout: int) -> Iterator[DockerContainer
         raise
 
 
+def _instant(stamp: str) -> datetime.datetime:
+    """A Docker timestamp as an aware datetime. Docker writes nanoseconds; Python takes micro."""
+    return datetime.datetime.fromisoformat(
+        re.sub(r"(\.\d{6})\d+", r"\1", stamp.replace("Z", "+00:00"))
+    )
+
+
+def health_verdict(state: dict[str, Any]) -> str:
+    """`healthy`, `unhealthy` or `pending`, counting only probes this boot ran.
+
+    Docker carries health across a restart: a probe that was in flight while the
+    container stopped fails, and its result lands on the new run, marking it
+    `unhealthy` half a second after it started (FailingStreak 0, the log entry
+    older than StartedAt). That says nothing about the new boot. UniFi OS 6's
+    systemd shuts down slowly enough to make the overlap routine.
+    """
+    health = state.get("Health") or {}
+    status = health.get("Status")
+    if status == "healthy":
+        return "healthy"
+    if status != "unhealthy":
+        return "pending"
+    log = health.get("Log") or []
+    if log and _instant(log[-1]["Start"]) < _instant(state["StartedAt"]):
+        return "pending"
+    return "unhealthy"
+
+
+def wait_healthy(container: DockerContainer, timeout: int, poll: float = 2.0) -> None:
+    """Wait for this boot's own healthcheck verdict. Raises on unhealthy or on timeout."""
+    wrapped = container.get_wrapped_container()
+    deadline = time.monotonic() + timeout
+    while True:
+        wrapped.reload()
+        state = wrapped.attrs.get("State") or {}
+        if state.get("Status") != "running":
+            # An exited container keeps its last health record, which would
+            # read as pending for the whole timeout.
+            dump_boot_diagnostics(container)
+            raise RuntimeError(
+                f"container {state.get('Status')} (exit {state.get('ExitCode')}) after restart"
+            )
+        verdict = health_verdict(state)
+        if verdict == "healthy":
+            return
+        if verdict == "unhealthy":
+            dump_boot_diagnostics(container)
+            raise RuntimeError("container reported unhealthy after restart")
+        if time.monotonic() > deadline:
+            dump_boot_diagnostics(container)
+            raise TimeoutError(f"container not healthy {timeout}s after restart")
+        time.sleep(poll)
+
+
 def restart(container: DockerContainer, timeout: int) -> None:
     """Restart and wait for health. `timeout` is the health wait, not the stop grace."""
     container.get_wrapped_container().restart()
-    HealthcheckWaitStrategy().with_startup_timeout(timeout).wait_until_ready(container)
+    wait_healthy(container, timeout)
 
 
 def stop(container: DockerContainer) -> int:
