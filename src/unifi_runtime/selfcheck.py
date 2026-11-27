@@ -28,6 +28,7 @@ MODULES = (
     "unifi_runtime.seed.network_wizard",
     "unifi_runtime.entrypoint.network",
     "unifi_runtime.vendorcheck",
+    "unifi_runtime.upgrade",
 )
 
 
