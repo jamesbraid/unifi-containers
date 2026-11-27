@@ -98,11 +98,13 @@ def test_the_rc_lane_publishes_its_own_variants_and_names():
     assert emitted("unifi-os-rc/6.0.21-1", ["unifi-os/5.1.42-1"]) == {
         "publish": "true",
         "image": "ghcr.io/jamesbraid/unifi-os-server",
-        "variants": "base seeded upgrade",
+        "variants": "base seeded upgrade migrated migrated_zbf",
         "push_base": "6.0.21-rc",
         "push_seeded": "6.0.21-rc-seeded",
         "push_upgrade": "6.0.21-rc-upgrade",
-        "globals": "rc rc-seeded rc-upgrade",
+        "push_migrated": "6.0.21-rc-migrated",
+        "push_migrated_zbf": "6.0.21-rc-migrated-zbf",
+        "globals": "rc rc-seeded rc-upgrade rc-migrated rc-migrated-zbf",
         "build": "6.0.21-1",
     }
 
@@ -193,9 +195,18 @@ class Recorder:
         (["latest", "sim", "seeded"], ("base", "sim", "seeded")),
         (["10.4.57", "10.4.57-sim", "10.4.57-seeded"], ("base", "sim", "seeded")),
         (["rc", "rc-seeded", "rc-upgrade"], ("base", "seeded", "upgrade")),
+        (["rc-migrated", "rc-migrated-zbf"], ("migrated", "migrated_zbf")),
+        (["6.0.21-rc-migrated", "6.0.21-rc-migrated-zbf"], ("migrated", "migrated_zbf")),
         (["6.0.21-rc", "6.0.21-rc-seeded", "6.0.21-rc-upgrade"], ("base", "seeded", "upgrade")),
     ],
-    ids=["global", "version-level", "rc-global", "rc-version-level"],
+    ids=[
+        "global",
+        "version-level",
+        "rc-global",
+        "rc-version-level",
+        "rc-migrated",
+        "rc-migrated-v",
+    ],
 )
 def test_each_sliding_name_tracks_its_own_variant(names):
     names, variants = names

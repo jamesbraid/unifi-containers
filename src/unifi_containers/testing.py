@@ -118,8 +118,13 @@ UOS_SIM_IMAGE = _pin("UNIFI_TEST_UOS_SIM_IMAGE", "ghcr.io/jamesbraid/unifi-os-se
 UOS_SEEDED_IMAGE = _pin(
     "UNIFI_TEST_UOS_SEEDED_IMAGE", "ghcr.io/jamesbraid/unifi-os-server:5.1.21-seeded"
 )
-#: Only the RC lane builds one, so there is no default to fall back to.
+#: Only the RC lane builds these, so there is no default to fall back to.
 UOS_UPGRADE_IMAGE = _pin("UNIFI_TEST_UOS_UPGRADE_IMAGE", None)
+UOS_MIGRATED_IMAGE = _pin("UNIFI_TEST_UOS_MIGRATED_IMAGE", None)
+UOS_MIGRATED_ZBF_IMAGE = _pin("UNIFI_TEST_UOS_MIGRATED_ZBF_IMAGE", None)
+
+#: Which fixture flavour a migrated image carries.
+FIXTURE_LABEL = "org.unifi-containers.fixture"
 
 #: Where the upgrade variant says what it will upgrade to.
 UPGRADE_LABEL = "org.unifi-containers.upgrade-network-version"

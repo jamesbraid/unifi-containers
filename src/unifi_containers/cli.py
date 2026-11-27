@@ -8,6 +8,7 @@ import typer
 from unifi_containers import (
     cut_release,
     extract_uos,
+    make_migrated,
     make_seed,
     pins,
     release,
@@ -61,11 +62,19 @@ def slide_tags_cmd(
     sim: Optional[str] = typer.Option(None, "--sim"),
     seeded: Optional[str] = typer.Option(None, "--seeded"),
     upgrade: Optional[str] = typer.Option(None, "--upgrade"),
+    migrated: Optional[str] = typer.Option(None, "--migrated"),
+    migrated_zbf: Optional[str] = typer.Option(None, "--migrated-zbf"),
 ):
     """Point sliding tags at already-pushed digests."""
-    raise typer.Exit(
-        slide_tags.apply(image, tags, base=base, sim=sim, seeded=seeded, upgrade=upgrade)
-    )
+    digests = {
+        "base": base,
+        "sim": sim,
+        "seeded": seeded,
+        "upgrade": upgrade,
+        "migrated": migrated,
+        "migrated_zbf": migrated_zbf,
+    }
+    raise typer.Exit(slide_tags.apply(image, tags, **digests))
 
 
 @app.command("extract-uos")
@@ -132,3 +141,13 @@ def make_seed_cmd(
 ):
     """Boot a base image, complete the first-run wizard, snapshot the volume."""
     raise typer.Exit(make_seed.build(base_image, out))
+
+
+@app.command("make-migrated")
+def make_migrated_cmd(
+    upgrade_image: str = typer.Argument(..., help="an -upgrade variant image"),
+    out: Optional[Path] = typer.Argument(None),
+    zbf: bool = typer.Option(False, "--zbf", help="convert to zone-based firewall first"),
+):
+    """Boot the upgrade variant, seed the fixture, upgrade in place, snapshot the volume."""
+    raise typer.Exit(make_migrated.build(upgrade_image, out, zbf=zbf))

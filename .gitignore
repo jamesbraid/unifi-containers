@@ -1,6 +1,7 @@
 .claude/settings.local.json
 docs/superpowers/
 network/seeded/seed.tgz
+unifi-os/migrated/fixture.tgz
 *.egg-info/
 __pycache__/
 .venv/

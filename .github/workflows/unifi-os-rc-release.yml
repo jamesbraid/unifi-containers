@@ -8,7 +8,9 @@ name: unifi-os-rc release
 #
 # Shaped like unifi-os-release.yml, but every per-variant step loops over the
 # `variants` the plan emits: this lane has no sim (Network 11 dropped
-# simulation mode) and adds an upgrade variant (Network 10.x with 11.x staged).
+# simulation mode) and adds an upgrade variant (Network 10.x with 11.x staged)
+# and two migrated variants (a fixture site already upgraded; see
+# unifi-os/migrated/Dockerfile).
 
 on:
   push:
@@ -44,6 +46,8 @@ jobs:
       push_base: ${{ steps.ver.outputs.push_base }}
       push_seeded: ${{ steps.ver.outputs.push_seeded }}
       push_upgrade: ${{ steps.ver.outputs.push_upgrade }}
+      push_migrated: ${{ steps.ver.outputs.push_migrated }}
+      push_migrated_zbf: ${{ steps.ver.outputs.push_migrated_zbf }}
       globals: ${{ steps.ver.outputs.globals }}
     steps:
       - uses: actions/checkout@v6
@@ -90,6 +94,20 @@ jobs:
           docker build --build-arg BASE_IMAGE=uos:upgrade-from-seeded \
             --build-arg UPGRADE_APP_VERSION="$UOS_APP_VERSION" -t uos:upgrade unifi-os/upgrade/
 
+      # Each migrated variant is a booted upgrade: seed the fixture on the old
+      # app, upgrade in place, stop cleanly, snapshot. make-migrated fails on
+      # any step, and the health gate below checks what the snapshot restores.
+      - name: Build the migrated variants
+        if: steps.ver.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          uv run -p 3.13 unifi-containers make-migrated uos:upgrade
+          docker build --build-arg BASE_IMAGE=uos:seeded --build-arg FIXTURE=default \
+            -t uos:migrated unifi-os/migrated/
+          uv run -p 3.13 unifi-containers make-migrated uos:upgrade --zbf
+          docker build --build-arg BASE_IMAGE=uos:seeded --build-arg FIXTURE=zbf \
+            -t uos:migrated_zbf unifi-os/migrated/
+
       - name: Shipped package imports on the image's own interpreter
         if: steps.ver.outputs.publish == 'true'
         run: docker run --rm --entrypoint /usr/bin/python3 uos:base -m unifi_runtime.selfcheck
@@ -107,6 +125,8 @@ jobs:
           UNIFI_TEST_UOS_SIM_IMAGE: none
           UNIFI_TEST_UOS_SEEDED_IMAGE: uos:seeded
           UNIFI_TEST_UOS_UPGRADE_IMAGE: uos:upgrade
+          UNIFI_TEST_UOS_MIGRATED_IMAGE: uos:migrated
+          UNIFI_TEST_UOS_MIGRATED_ZBF_IMAGE: uos:migrated_zbf
         run: uv run -p 3.13 --extra test pytest tests/integration -m integration -k uos
 
       - name: Log in to GHCR
@@ -150,6 +170,8 @@ jobs:
           PUSH_base: ${{ needs.build.outputs.push_base }}
           PUSH_seeded: ${{ needs.build.outputs.push_seeded }}
           PUSH_upgrade: ${{ needs.build.outputs.push_upgrade }}
+          PUSH_migrated: ${{ needs.build.outputs.push_migrated }}
+          PUSH_migrated_zbf: ${{ needs.build.outputs.push_migrated_zbf }}
         run: |
           set -euo pipefail
           for variant in ${{ needs.build.outputs.variants }}; do
@@ -172,6 +194,8 @@ jobs:
             ${{ needs.build.outputs.push_base }}
             ${{ needs.build.outputs.push_seeded }}
             ${{ needs.build.outputs.push_upgrade }}
+            ${{ needs.build.outputs.push_migrated }}
+            ${{ needs.build.outputs.push_migrated_zbf }}
         run: |
           python3 - <<'PY'
           import json, os, subprocess, sys
@@ -202,7 +226,9 @@ jobs:
             --tags "${{ needs.build.outputs.globals }}" \
             --base "${{ steps.stitch.outputs.base }}" \
             --seeded "${{ steps.stitch.outputs.seeded }}" \
-            --upgrade "${{ steps.stitch.outputs.upgrade }}"
+            --upgrade "${{ steps.stitch.outputs.upgrade }}" \
+            --migrated "${{ steps.stitch.outputs.migrated }}" \
+            --migrated-zbf "${{ steps.stitch.outputs.migrated_zbf }}"
 
       - name: Discard the staging package
         if: always()

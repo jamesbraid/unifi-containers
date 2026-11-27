@@ -46,6 +46,8 @@ never moves `latest`, `sim` or `seeded`.
 | Base | `X.Y.Z-rc`, `rc` | UniFi OS 6 with the pinned Network 11 |
 | Seeded | `X.Y.Z-rc-seeded`, `rc-seeded` | the same, with the owner and an X-API-KEY seeded |
 | Upgrade | `X.Y.Z-rc-upgrade`, `rc-upgrade` | seeded, on Network 10.x, with Network 11 staged |
+| Migrated | `X.Y.Z-rc-migrated`, `rc-migrated` | seeded, with a fixture site written on 10.x and already upgraded |
+| Migrated, zone-based | `X.Y.Z-rc-migrated-zbf`, `rc-migrated-zbf` | the same, converted to the zone-based firewall before the upgrade |
 
 There is no `-rc-sim`, because Network 11 removed simulation mode: the 11.x
 jars no longer contain `is_simulation` or any `demo.*` key. Devices come from
@@ -65,6 +67,15 @@ firmware API needed, and returns once the migrator has finished. It leaves
 old ObjectId to new UUID for each collection type. The target version is in
 the `org.unifi-containers.upgrade-network-version` label. Expect about a
 minute with egress, or six without.
+
+The fixture site is one of everything the migration re-keys: two WANs (the
+second disabled), a VLAN, a WLAN, an AP group, a user group, a port profile, a
+firewall group, static DNS, a port forward, NAT, a traffic route, and clients
+with reserved addresses. Seed it yourself on the upgrade variant with
+`python3 -m unifi_runtime.fixture seed [--zbf]`. The migrated variants ship it
+already upgraded, with `/unifi/fixture-report.json` recording, for every
+seeded object, its old id, its new id and the migrator's mapping, which
+references still hold old ids, and which watched fields changed.
 
 ## Tags
 

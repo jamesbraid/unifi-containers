@@ -1,0 +1,30 @@
+# Migrated variant of the UniFi OS Server test target: the seeded variant
+# with a fixture site already on it, written on the older Network app and
+# upgraded in place, so a test starts from a database Network 11's migration
+# has re-keyed, in one boot.
+#
+# fixture.tgz is produced at release time by `unifi-containers make-migrated`
+# (boot the -upgrade image, seed one of every re-keyed object, run the
+# upgrade, stop cleanly, snapshot /unifi). It is never committed to git. It
+# carries the record of that upgrade, at fixed paths:
+#   /unifi/fixture-report.json  old id -> new id -> the migrator's mapping,
+#                               per seeded object; references still holding
+#                               old ids; watched fields that changed
+#   /unifi/fixture-before.json, /unifi/fixture-after.json, /unifi/id-mapping.json
+#
+# Docker copies image content at a VOLUME path into a fresh volume on first
+# run, the way the network lane's seeded image works.
+#
+# Build against the seeded image whose app is the upgrade's target:
+#   docker build --build-arg BASE_IMAGE=ghcr.io/jamesbraid/unifi-os-server:6.0.21-rc-seeded \
+#     --build-arg FIXTURE=default unifi-os/migrated/
+ARG BASE_IMAGE=ghcr.io/jamesbraid/unifi-os-server:rc-seeded
+FROM ${BASE_IMAGE}
+
+# default (the legacy firewall, converted by the upgrade) or zbf (zone-based
+# before the upgrade, with a custom zone and policy).
+ARG FIXTURE
+LABEL org.unifi-containers.fixture="${FIXTURE}"
+RUN test -n "${FIXTURE}"
+
+ADD fixture.tgz /unifi/

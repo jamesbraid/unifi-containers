@@ -28,11 +28,20 @@ _GA_VARIANTS = {"base": "", "sim": "-sim", "seeded": "-seeded"}
 #: Every variant a product publishes, and the suffix its version tag carries
 #: after the upstream version. Network 11 has no simulation mode, so the RC lane
 #: has no -sim. Its upgrade variant ships Network 10.x with 11.x staged, for the
-#: database migration only an upgrade performs.
+#: database migration only an upgrade performs; the migrated variants ship a
+#: fixture site that has already been through it, with the legacy firewall or
+#: zone-based beforehand. Variant names are shell-safe: workflows build
+#: variables from them.
 VARIANTS = {
     "network": _GA_VARIANTS,
     "unifi-os": _GA_VARIANTS,
-    "unifi-os-rc": {"base": "-rc", "seeded": "-rc-seeded", "upgrade": "-rc-upgrade"},
+    "unifi-os-rc": {
+        "base": "-rc",
+        "seeded": "-rc-seeded",
+        "upgrade": "-rc-upgrade",
+        "migrated": "-rc-migrated",
+        "migrated_zbf": "-rc-migrated-zbf",
+    },
 }
 
 _GA_GLOBALS = {"latest": "base", "sim": "sim", "seeded": "seeded"}
@@ -42,7 +51,13 @@ _GA_GLOBALS = {"latest": "base", "sim": "sim", "seeded": "seeded"}
 GLOBALS = {
     "network": _GA_GLOBALS,
     "unifi-os": _GA_GLOBALS,
-    "unifi-os-rc": {"rc": "base", "rc-seeded": "seeded", "rc-upgrade": "upgrade"},
+    "unifi-os-rc": {
+        "rc": "base",
+        "rc-seeded": "seeded",
+        "rc-upgrade": "upgrade",
+        "rc-migrated": "migrated",
+        "rc-migrated-zbf": "migrated_zbf",
+    },
 }
 
 #: Anchored and exhaustive. A tag that does not match is not a release, and
