@@ -1,0 +1,512 @@
+"""Seed a Network site with one of every re-keyed object, and report what an upgrade did to it.
+
+    python3 -m unifi_runtime.fixture seed [--zbf]   # on the old app, before the upgrade
+    python3 -m unifi_runtime.fixture report before  # snapshot every seeded collection
+    python3 -m unifi_runtime.upgrade                # the upgrade under test
+    python3 -m unifi_runtime.fixture report after
+    python3 -m unifi_runtime.fixture compare        # -> /unifi/fixture-report.json
+
+Network 11's migration re-keys every ObjectId to a UUID and rewrites some
+references but not others, so a test needs a site where each kind of object
+and reference exists before the upgrade. The payloads are the smallest ones
+known to succeed on Network 10.6; each one is read back after it is written,
+because a write's own response is not evidence of what was stored.
+
+`--zbf` converts the site to the zone-based firewall first and adds a custom
+zone and a policy that reference the LAN, the shape a console that adopted
+zones on 10.x has. Without it the site keeps the legacy firewall, and the
+migration converts it during the upgrade.
+
+Talks to the console on 127.0.0.1:443 with the seeded X-API-KEY, so it runs
+only in the -seeded and -upgrade variants.
+"""
+
+import json
+import os
+import sys
+
+from . import http
+from .env import KEY_FILE
+
+BASE = "https://127.0.0.1/proxy/network"
+V1 = BASE + "/api/s/default"
+V2 = BASE + "/v2/api/site/default"
+OUT_DIR = "/unifi"
+SEEDED = OUT_DIR + "/fixture.json"
+MAPPING = OUT_DIR + "/id-mapping.json"
+REPORT = OUT_DIR + "/fixture-report.json"
+PREFIX = "fx-"
+
+#: collection name -> (url, how a seeded item is named). The collections the
+#: report snapshots; every seeded object lives in one of them.
+COLLECTIONS = {
+    "networkconf": (V1 + "/rest/networkconf", "name"),
+    "wlanconf": (V1 + "/rest/wlanconf", "name"),
+    "usergroup": (V1 + "/rest/usergroup", "name"),
+    "portconf": (V1 + "/rest/portconf", "name"),
+    "firewallgroup": (V1 + "/rest/firewallgroup", "name"),
+    "portforward": (V1 + "/rest/portforward", "name"),
+    "user": (V1 + "/rest/user", "name"),
+    "apgroup": (V2 + "/apgroups", "name"),
+    "static_dns": (V2 + "/static-dns", "key"),
+    "trafficroute": (V2 + "/trafficroutes", "description"),
+    "nat": (V2 + "/nat", "description"),
+    "firewall_zone": (V2 + "/firewall/zone", "name"),
+    "firewall_policy": (V2 + "/firewall-policies", "name"),
+    "device": (V1 + "/stat/device", "mac"),
+}
+
+#: References a test cares about, per collection: does the upgrade rewrite them?
+REFERENCES = {
+    "wlanconf": ("networkconf_id", "usergroup_id", "ap_group_ids"),
+    "portconf": ("native_networkconf_id",),
+    "user": ("network_id",),
+    "trafficroute": ("network_id", "target_devices"),
+    "nat": ("out_interface",),
+    "firewall_zone": ("network_ids",),
+    "firewall_policy": ("source", "destination"),
+}
+
+#: Fields whose survival across the upgrade is in question on real consoles.
+WATCHED = {
+    "user": ("use_fixedip", "fixed_ip"),
+    "networkconf": ("enabled",),
+}
+
+EMPTY_FILTER = {
+    "filter_type": "NONE",
+    "firewall_group_ids": [],
+    "invert_address": False,
+    "invert_port": False,
+}
+
+
+class FixtureError(RuntimeError):
+    """A seed step was refused, or its result could not be read back."""
+
+
+class Console:
+    def __init__(self, key):
+        self.headers = {"X-API-KEY": key}
+
+    def call(self, method, url, payload=None):
+        response = http.json_request(url, method, payload, headers=self.headers, timeout=30)
+        if not response.ok:
+            raise FixtureError(f"{method} {url} -> {response.status}: {response.text[:300]}")
+        return response.json()
+
+    def items(self, url):
+        body = self.call("GET", url)
+        return body.get("data", []) if isinstance(body, dict) else body
+
+
+def items_of(console, collection):
+    url, _ = COLLECTIONS[collection]
+    return console.items(url)
+
+
+def find(console, collection, value):
+    """Re-read `collection` and return the item named `value`."""
+    _, field = COLLECTIONS[collection]
+    for item in items_of(console, collection):
+        if item.get(field) == value:
+            return item
+    raise FixtureError(f"{collection} {value!r} was accepted but is not stored")
+
+
+def create(console, collection, payload, url=None):
+    _, field = COLLECTIONS[collection]
+    # Several collections accept a duplicate name, and find() would then hand
+    # back whichever came first: a second seed would report the wrong ids.
+    if any(item.get(field) == payload[field] for item in items_of(console, collection)):
+        raise FixtureError(f"{collection} {payload[field]!r} already exists; seed a fresh volume")
+    console.call("POST", url or COLLECTIONS[collection][0], payload)
+    item = find(console, collection, payload[field])
+    print(f"    {collection:<16} {payload[field]:<22} {item['_id']}", flush=True)
+    return item
+
+
+def zone_by_key(console, key):
+    for zone in items_of(console, "firewall_zone"):
+        if zone.get("zone_key") == key:
+            return zone
+    raise FixtureError(f"no {key} firewall zone")
+
+
+# --- the site ----------------------------------------------------------
+
+
+def seed(console, zbf=False):
+    """Create every fixture object, references in dependency order. Returns name -> id."""
+    made = {}
+
+    def add(collection, payload, url=None):
+        item = create(console, collection, payload, url)
+        made[f"{collection}:{payload[COLLECTIONS[collection][1]]}"] = item["_id"]
+        return item
+
+    # A seeded site has no WAN, and NAT, port forwards and traffic routes all
+    # need one. The second WAN is disabled on purpose: consoles have been seen
+    # with it enabled after the upgrade, and this records whether the
+    # migration is what does it.
+    wan = add(
+        "networkconf",
+        {
+            "name": "fx-wan",
+            "purpose": "wan",
+            "enabled": True,
+            "wan_networkgroup": "WAN",
+            "wan_type": "dhcp",
+            "wan_type_v6": "disabled",
+        },
+    )
+    add(
+        "networkconf",
+        {
+            "name": "fx-wan2",
+            "purpose": "wan",
+            "enabled": False,
+            "wan_networkgroup": "WAN2",
+            "wan_type": "dhcp",
+            "wan_type_v6": "disabled",
+        },
+    )
+    lan = add(
+        "networkconf",
+        {
+            "name": "fx-lan",
+            "purpose": "corporate",
+            "enabled": True,
+            "ip_subnet": "10.97.1.1/24",
+            "vlan_enabled": True,
+            "vlan": 971,
+            "networkgroup": "LAN",
+            "setting_preference": "manual",
+            "dhcpd_enabled": True,
+            "dhcpd_start": "10.97.1.6",
+            "dhcpd_stop": "10.97.1.254",
+            "dhcpd_leasetime": 7200,
+        },
+    )
+    apgroup = add("apgroup", {"name": "fx-apg", "device_macs": []})
+    usergroup = add(
+        "usergroup", {"name": "fx-ug", "qos_rate_max_down": 1000, "qos_rate_max_up": 500}
+    )
+    add(
+        "wlanconf",
+        {
+            "name": "fx-wlan",
+            "enabled": True,
+            "security": "wpapsk",
+            "wpa_mode": "wpa2",
+            "wpa_enc": "ccmp",
+            "x_passphrase": "fixture-pass-1",
+            "ap_group_ids": [apgroup["_id"]],
+            "ap_group_mode": "all",
+            "networkconf_id": lan["_id"],
+            "usergroup_id": usergroup["_id"],
+        },
+    )
+    add(
+        "portconf",
+        {
+            "name": "fx-pc",
+            "forward": "customize",
+            "native_networkconf_id": lan["_id"],
+            "tagged_networkconf_ids": [],
+            "setting_preference": "manual",
+            "poe_mode": "auto",
+            "autoneg": True,
+            "op_mode": "switch",
+        },
+    )
+    add(
+        "firewallgroup",
+        {
+            "name": "fx-fg",
+            "group_type": "address-group",
+            "group_members": ["192.0.2.10", "198.51.100.0/24"],
+        },
+    )
+    for record_type, value in (("A", "10.1.2.3"), ("AAAA", "2001:db8::3")):
+        # Same key twice: the natural key is (key, record_type), and find()
+        # matching on the key alone would return the first one.
+        console.call(
+            "POST",
+            COLLECTIONS["static_dns"][0],
+            {
+                "key": "fx.example",
+                "record_type": record_type,
+                "value": value,
+                "enabled": True,
+                "ttl": 300,
+            },
+        )
+    for record in items_of(console, "static_dns"):
+        if record.get("key") == "fx.example":
+            made[f"static_dns:fx.example/{record['record_type']}"] = record["_id"]
+    if not any(key.startswith("static_dns:") for key in made):
+        raise FixtureError("static DNS records were accepted but are not stored")
+    add(
+        "portforward",
+        {
+            "name": "fx-pf",
+            "enabled": True,
+            "proto": "tcp",
+            "dst_port": "8022",
+            "fwd": "10.97.1.10",
+            "fwd_port": "22",
+            "src": "any",
+            "pfwd_interface": "wan",
+        },
+    )
+    add(
+        "nat",
+        {
+            "description": "fx-nat",
+            "enabled": True,
+            "type": "MASQUERADE",
+            "ip_version": "IPV4",
+            "protocol": "all",
+            "out_interface": wan["_id"],
+            "source_filter": dict(EMPTY_FILTER),
+            "destination_filter": dict(EMPTY_FILTER),
+        },
+    )
+    # network_id is the egress (a WAN); the LAN goes in target_devices.
+    add(
+        "trafficroute",
+        {
+            "description": "fx-tr",
+            "enabled": True,
+            "network_id": wan["_id"],
+            "kill_switch_enabled": True,
+            "matching_target": "IP",
+            "next_hop": "192.0.2.1",
+            "ip_addresses": [{"ip_or_subnet": "192.0.2.0/24", "ip_version": "v4", "ports": [443]}],
+            "domains": [],
+            "ip_ranges": [],
+            "regions": [],
+            "target_devices": [{"type": "NETWORK", "network_id": lan["_id"]}],
+        },
+    )
+    # Reserved addresses, the other field seen changed on real consoles after
+    # the upgrade, and one client with no reservation for contrast.
+    for n in (1, 2, 3):
+        add(
+            "user",
+            {
+                "mac": f"02:00:00:97:00:0{n}",
+                "name": f"fx-client-{n}",
+                "use_fixedip": True,
+                "fixed_ip": f"10.97.1.10{n}",
+                "network_id": lan["_id"],
+            },
+        )
+    add("user", {"mac": "02:00:00:97:00:04", "name": "fx-client-4"})
+
+    if zbf:
+        seed_zbf(console, lan, add)
+    return made
+
+
+def seed_zbf(console, lan, add):
+    """Convert the site to zones, then add a zone and a policy that reference the LAN."""
+    # 204 on 10.6; 11.x sites are zone-based from birth and have no route.
+    console.call("POST", V2 + "/firewall/migrate")
+    # Proves the conversion made the built-in zones; fx-zone takes fx-lan from it.
+    zone_by_key(console, "internal")
+    external = zone_by_key(console, "external")
+    # Moves fx-lan out of Internal: a network belongs to one zone.
+    zone = add("firewall_zone", {"name": "fx-zone", "network_ids": [lan["_id"]]})
+    add(
+        "firewall_policy",
+        {
+            "name": "fx-pol",
+            "enabled": True,
+            "action": "ALLOW",
+            "predefined": False,
+            "index": 10000,
+            "protocol": "all",
+            "ip_version": "BOTH",
+            "connection_state_type": "ALL",
+            "connection_states": [],
+            "logging": False,
+            "create_allow_respond": False,
+            "source": {
+                "zone_id": zone["_id"],
+                "matching_target": "NETWORK",
+                "matching_target_type": "SPECIFIC",
+                "network_ids": [lan["_id"]],
+            },
+            "destination": {"zone_id": external["_id"], "matching_target": "ANY"},
+            "schedule": {"mode": "ALWAYS", "time_all_day": True, "repeat_on_days": []},
+        },
+    )
+
+
+# --- reporting ---------------------------------------------------------
+
+
+def snapshot(console):
+    """Every collection, as stored now. One the app no longer serves is recorded, not fatal."""
+    out = {}
+    for collection in COLLECTIONS:
+        try:
+            out[collection] = items_of(console, collection)
+        except FixtureError as exc:
+            out[collection] = {"error": str(exc)}
+    return out
+
+
+def seeded_items(items, collection):
+    _, field = COLLECTIONS[collection]
+    if not isinstance(items, list):
+        return {}
+    named = {}
+    for item in items:
+        name = str(item.get(field, ""))
+        if collection == "static_dns":
+            name = f"{name}/{item.get('record_type')}"
+        if collection == "device" or name.startswith(PREFIX) or name.startswith("fx."):
+            named[name] = item
+    return named
+
+
+def compare(before, after, mapping):
+    """Per seeded object: old id, new id, what the migrator recorded, and the watched fields."""
+    by_source = {row["source"]: row for row in mapping}
+    ids_before = {
+        item["_id"]: (collection, name)
+        for collection in COLLECTIONS
+        for name, item in seeded_items(before.get(collection), collection).items()
+    }
+    report: dict[str, list] = {
+        key: [] for key in ("objects", "unmapped", "mismatched", "references", "watched")
+    }
+    for collection in COLLECTIONS:
+        old = seeded_items(before.get(collection), collection)
+        new = seeded_items(after.get(collection), collection)
+        for name in sorted(set(old) | set(new)):
+            was, now = old.get(name, {}), new.get(name, {})
+            row = by_source.get(was.get("_id"))
+            entry = {
+                "collection": collection,
+                "name": name,
+                "before": was.get("_id"),
+                "after": now.get("_id"),
+                "mapped_type": row and row["type"],
+                "legacy_id": now.get("legacy_id"),
+            }
+            report["objects"].append(entry)
+            if was and not row:
+                report["unmapped"].append(entry)
+            elif row and now and row["target"] != now.get("_id"):
+                report["mismatched"].append(entry)
+            for field in REFERENCES.get(collection, ()):
+                if field in was or field in now:
+                    report["references"].append(
+                        {
+                            "collection": collection,
+                            "name": name,
+                            "field": field,
+                            "before": was.get(field),
+                            "after": now.get(field),
+                            "still_old_ids": sorted(_old_ids(now.get(field), ids_before)),
+                        }
+                    )
+            for field in WATCHED.get(collection, ()):
+                if was.get(field) != now.get(field):
+                    report["watched"].append(
+                        {
+                            "collection": collection,
+                            "name": name,
+                            "field": field,
+                            "before": was.get(field),
+                            "after": now.get(field),
+                        }
+                    )
+    return report
+
+
+def _old_ids(value, ids_before):
+    """Pre-upgrade ids still present anywhere inside `value`."""
+    found = set()
+    if isinstance(value, str) and value in ids_before:
+        found.add(value)
+    elif isinstance(value, list):
+        for part in value:
+            found |= _old_ids(part, ids_before)
+    elif isinstance(value, dict):
+        for part in value.values():
+            found |= _old_ids(part, ids_before)
+    return found
+
+
+# --- the command -------------------------------------------------------
+
+
+def write_json(path, value):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as handle:
+        json.dump(value, handle, indent=1, sort_keys=True)
+        handle.write("\n")
+    os.replace(tmp, path)
+
+
+def read_json(path):
+    with open(path) as handle:
+        return json.load(handle)
+
+
+def console_from_key(path=KEY_FILE):
+    try:
+        with open(path) as handle:
+            return Console(handle.read().strip())
+    except OSError as exc:
+        raise FixtureError(f"no API key at {path}: this needs a -seeded or -upgrade image") from exc
+
+
+USAGE = "usage: python3 -m unifi_runtime.fixture seed [--zbf] | report <label> | compare"
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        if argv[:1] == ["seed"] and argv[1:] in ([], ["--zbf"]):
+            zbf = argv[1:] == ["--zbf"]
+            print(
+                f"==> seeding the {'zone-based' if zbf else 'legacy-firewall'} fixture", flush=True
+            )
+            made = seed(console_from_key(), zbf=zbf)
+            write_json(SEEDED, {"flavour": "zbf" if zbf else "default", "ids": made})
+        elif argv[:1] == ["report"] and len(argv) == 2:
+            write_json(f"{OUT_DIR}/fixture-{argv[1]}.json", snapshot(console_from_key()))
+        elif argv == ["compare"]:
+            report = compare(
+                read_json(OUT_DIR + "/fixture-before.json"),
+                read_json(OUT_DIR + "/fixture-after.json"),
+                read_json(MAPPING),
+            )
+            report["seeded"] = read_json(SEEDED)
+            write_json(REPORT, report)
+            print(
+                "==> {} objects, {} unmapped, {} mismatched, {} watched fields changed".format(
+                    len(report["objects"]),
+                    len(report["unmapped"]),
+                    len(report["mismatched"]),
+                    len(report["watched"]),
+                ),
+                flush=True,
+            )
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+    except (FixtureError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

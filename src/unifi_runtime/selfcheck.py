@@ -29,6 +29,7 @@ MODULES = (
     "unifi_runtime.entrypoint.network",
     "unifi_runtime.vendorcheck",
     "unifi_runtime.upgrade",
+    "unifi_runtime.fixture",
 )
 
 
