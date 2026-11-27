@@ -50,3 +50,20 @@ def test_applying_twice_changes_nothing(tmp_path):
     once = path.read_text()
     demo.apply(path=str(path), env={})
     assert path.read_text() == once
+
+
+def test_follows_the_apps_own_data_link(tmp_path):
+    # UniFi OS 6 points the link at /data/unifi/data, not /var/lib/unifi.
+    data = tmp_path / "data" / "unifi" / "data"
+    data.mkdir(parents=True)
+    link = tmp_path / "data-link"
+    link.symlink_to(data)
+    path = demo.sysprops_path(link=str(link), fallback=str(tmp_path / "var-lib-unifi"))
+    assert path == str(data.resolve() / "system.properties")
+
+
+def test_falls_back_when_the_link_is_not_made_yet(tmp_path):
+    # The standalone image's helper makes the link at boot, after the hook.
+    fallback = tmp_path / "var-lib-unifi"
+    path = demo.sysprops_path(link=str(tmp_path / "absent"), fallback=str(fallback))
+    assert path == str(fallback / "system.properties")
