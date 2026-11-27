@@ -270,3 +270,49 @@ def test_a_stop_signal_during_the_wait_starts_the_ladder(tmp_path):
     # `docker stop` allows 10s. Overrunning it means docker kills the
     # container mid-ladder and the clean shutdown never happens.
     assert elapsed < 8.0
+
+
+#: A grandchild whose clean shutdown takes longer than the 3s the old ladder
+#: paused for, the shape of mongod closing WiredTiger on a loaded host. It
+#: writes $2 only once its TERM handler has finished.
+SLOW_CLOSE = (
+    "( trap 'sleep 3.5; echo closed > \"$2\"; exit 0' TERM; "
+    'while :; do sleep 0.1; done ) & echo $! > "$1"; wait'
+)
+
+
+def test_stop_waits_for_a_slow_grandchild_to_finish_closing(tmp_path, logged):
+    # Measured in CI (#56): a flat 3s pause returned while mongod was still at
+    # "Closing WiredTiger", and the container's exit took it down mid-close.
+    marker = tmp_path / "grandchild.pid"
+    closed = tmp_path / "closed"
+    sup = network.Supervisor(
+        ["sh", "-c", SLOW_CLOSE, "sh", str(marker), str(closed)],
+        cwd=str(tmp_path),
+        rundir=str(tmp_path),
+        budget=8.0,
+    )
+    sup.spawn()
+    for _ in range(50):
+        if marker.exists() and marker.read_text().strip():
+            break
+        time.sleep(0.1)
+    grandchild = int(marker.read_text().strip())
+
+    sup.stop()
+
+    assert closed.exists(), "stop() returned before the grandchild finished its clean close"
+    assert not alive(grandchild)
+    assert not any("SIGKILL" in line for line in logged)
+
+
+def test_group_alive_ignores_zombies_and_other_groups(tmp_path):
+    proc = tmp_path / "proc"
+    for pid, state, pgrp in (("10", "S", "7"), ("11", "Z", "9"), ("12", "R", "8")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "stat").write_text(f"{pid} (my proc) {state} 1 {pgrp} 0 0")
+    (proc / "self").mkdir()
+    assert network.group_alive(7, proc=str(proc)) is True
+    assert network.group_alive(9, proc=str(proc)) is False  # only a zombie left
+    assert network.group_alive(5, proc=str(proc)) is False
+    assert network.group_alive(None, proc=str(proc)) is False

@@ -65,9 +65,8 @@ SHUTDOWN_BUDGET = 8.0
 #: How long the JVM gets to act on the vendor's server.stop file. Measured at
 #: about a second against the real controller.
 GRACEFUL_WAIT = 3.0
-#: How long the database gets after the group SIGTERM. A budgeted pause rather
-#: than a poll: mongod is a grandchild, so its exit is nobody's to wait for.
-DB_WAIT = 3.0
+#: How often the group is checked for survivors while the database closes.
+GROUP_POLL = 0.1
 #: Extra time allowed after the SIGKILL backstop, purely to reap.
 KILL_GRACE = 1.0
 
@@ -309,9 +308,13 @@ class Supervisor:
             self._wait_for_exit(deadline, GRACEFUL_WAIT)
         if self.signal_group(signal.SIGTERM):
             log(f"sent SIGTERM to process group {self.pgid}")
-            _pause_until(deadline, DB_WAIT)
-        if self.running:
-            log(f"controller ignored SIGTERM; SIGKILL to process group {self.pgid}")
+            # Until the group is empty, not for a fixed time: mongod is a
+            # grandchild, and its clean close takes as long as WiredTiger
+            # takes. A flat 3s let the container exit under it on a loaded
+            # host, leaving the log at "Closing WiredTiger".
+            self._wait_for_group(deadline)
+        if self.running or group_alive(self.pgid):
+            log(f"process group outlived its budget; SIGKILL to process group {self.pgid}")
             self.signal_group(signal.SIGKILL)
             # Deliberately past the budget: SIGKILL always lands, and reaping
             # it is the difference between reporting 137 and reporting a
@@ -350,6 +353,16 @@ class Supervisor:
             return False
         return True
 
+    def _wait_for_group(self, deadline):
+        """Poll until the whole group has exited, or the deadline. True when it did."""
+        while time.monotonic() < deadline:
+            if self.child is not None:
+                self.child.poll()  # reap the direct child; the rest is /proc's to report
+            if not group_alive(self.pgid):
+                return True
+            time.sleep(GROUP_POLL)
+        return not group_alive(self.pgid)
+
     def _wait_for_exit(self, deadline, want):
         """Wait for the controller, capped by both `want` seconds and the deadline."""
         if self.child is None:
@@ -361,11 +374,35 @@ class Supervisor:
         return True
 
 
-def _pause_until(deadline, want):
-    """A flat pause of `want` seconds, never past the deadline."""
-    remaining = min(want, deadline - time.monotonic())
-    if remaining > 0:
-        time.sleep(remaining)
+def group_alive(pgid, proc="/proc"):
+    """Whether any process in `pgid` is still running. A zombie is not.
+
+    The container's PID 1 may not have reaped a reparented grandchild yet, and
+    signal 0 still answers for a zombie, so /proc is read instead. With no
+    /proc (macOS, under the tests) signal 0 is the best there is.
+    """
+    if pgid is None:
+        return False
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        try:
+            os.killpg(pgid, 0)
+        except OSError:
+            return False
+        return True
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, entry, "stat")) as handle:
+                fields = handle.read().rsplit(") ", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        # state ppid pgrp ...
+        if len(fields) > 2 and fields[2] == str(pgid) and fields[0] != "Z":
+            return True
+    return False
 
 
 class _Stop(Exception):
