@@ -13,6 +13,7 @@ import json
 import pytest
 from pytest_httpserver import RequestMatcher
 
+from unifi_runtime.http import Response
 from unifi_runtime.seed import uos_owner
 from unifi_runtime.unifi.ucore import CLASSIC_PROXY, Ucore
 from unifi_runtime.unifi.ulp import Ulp
@@ -492,3 +493,81 @@ def test_config_from_env_reads_the_seeded_variant_settings():
 )
 def test_the_key_seed_flag_spellings(value, expected):
     assert uos_owner.config_from_env({"UOS_SEED_API_KEY": value}).seed_api_key is expected
+
+
+def ulp_info_once(httpserver, is_setuped):
+    httpserver.expect_oneshot_request("/api/v2/info", method="GET").respond_with_json(
+        {"data": {"is_setuped": is_setuped}}
+    )
+
+
+def test_a_setup_already_in_progress_is_waited_for_not_retried(httpserver, logged, nap):
+    # Measured on a loaded builder: the first POST outlived its timeout, the
+    # console kept running that setup, and every retry was refused with
+    # "Setup already in progress" until the seed gave up on a console that
+    # was about to finish.
+    login(httpserver, status=429)
+    ulp_info_once(httpserver, False)  # ensure_owner's own check
+    ulp_info_once(httpserver, False)  # still running
+    ulp_info_once(httpserver, False)
+    ulp_info(httpserver, is_setuped=True)  # then done
+    httpserver.expect_request("/api/setup", method="POST").respond_with_json(
+        {"errors": ["Setup already in progress"]}, status=500
+    )
+    ucore, ulp = clients(httpserver)
+
+    assert uos_owner.ensure_owner(ucore, ulp, config(), logged.append, sleep=nap.append)
+
+    httpserver.assert_request_made(SETUP, count=1)
+    assert nap == [uos_owner.POLL_SECONDS] * 2
+    assert any("finished the setup" in line for line in logged)
+
+
+class SlowConsole:
+    """The setup POST outlives its timeout (status 0) while the console carries on."""
+
+    def __init__(self):
+        self.setups = 0
+
+    def login_status(self, username, password):
+        return 429
+
+    def setup(self, *args, **kwargs):
+        self.setups += 1
+        return Response(0)
+
+
+class FinishesLater:
+    def __init__(self, after):
+        self.polls = 0
+        self.after = after
+
+    def is_setup(self):
+        self.polls += 1
+        return self.polls > self.after
+
+
+def test_a_setup_request_that_got_no_answer_is_waited_for(logged, nap):
+    console, ulp = SlowConsole(), FinishesLater(after=3)
+
+    assert uos_owner.ensure_owner(console, ulp, config(), logged.append, sleep=nap.append)
+
+    assert console.setups == 1
+    assert any("still running" in line for line in logged)
+
+
+def test_a_setup_that_never_finishes_still_fails(httpserver, logged, nap):
+    login(httpserver, status=401)
+    ulp_info(httpserver, is_setuped=False)
+    httpserver.expect_request("/api/setup", method="POST").respond_with_json(
+        {"errors": ["Setup already in progress"]}, status=500
+    )
+    ucore, ulp = clients(httpserver)
+
+    assert not uos_owner.ensure_owner(ucore, ulp, config(), logged.append, sleep=nap.append)
+
+    # One POST and one bounded wait, not five of each: about ten minutes, not fifty.
+    httpserver.assert_request_made(SETUP, count=1)
+    assert nap == [uos_owner.POLL_SECONDS] * uos_owner.SETUP_WAIT_ATTEMPTS
+    assert any("did not finish" in line for line in logged)
+    assert any("FAILED to seed owner" in line for line in logged)

@@ -32,6 +32,9 @@ POLL_SECONDS = 5
 #: /api/setup can briefly 4xx/5xx while the Network App finishes coming up.
 SETUP_ATTEMPTS = 5
 SETUP_RETRY_SECONDS = 15
+#: A setup still running server-side, after our request gave up on it or when
+#: the console says "Setup already in progress": 120 x 5s, ~10 min.
+SETUP_WAIT_ATTEMPTS = 120
 
 Config = namedtuple(
     "Config", ("username password country timezone console_name seed_api_key key_file key_name")
@@ -85,6 +88,22 @@ def wait_for_api(ucore, log, sleep=time.sleep):
     return False
 
 
+def wait_for_setup(ulp, log, sleep=time.sleep, attempts=SETUP_WAIT_ATTEMPTS):
+    """Wait for a setup the console is already running. True once ULP reports it done.
+
+    ULP, not a login: its info endpoint needs no authentication and is not
+    rate-limited, and the 429s a login draws are what got us here.
+    """
+    log("a setup is still running on the console — waiting for it to finish")
+    for _ in range(attempts):
+        if ulp.is_setup():
+            log("the console finished the setup — seeded")
+            return True
+        sleep(POLL_SECONDS)
+    log(f"the console's setup did not finish within {attempts * POLL_SECONDS}s")
+    return False
+
+
 def ensure_owner(ucore, ulp, cfg, log, sleep=time.sleep):
     """Complete first-run setup, unless it already is. Idempotent.
 
@@ -116,6 +135,17 @@ def ensure_owner(ucore, ulp, cfg, log, sleep=time.sleep):
         if "already setup" in response.text.lower():
             log("console reports setup already complete — treating as seeded")
             return True
+        # A setup that outlived our request keeps running, and every retry
+        # meanwhile is refused with "Setup already in progress". Measured on a
+        # loaded builder: the first POST got no answer in 90s and the next
+        # four were refused, which failed the seed while the console was
+        # completing the very setup it had asked for. Wait for it instead.
+        if not response.answered or "already in progress" in response.text.lower():
+            if wait_for_setup(ulp, log, sleep=sleep):
+                return True
+            # Ten minutes of the console's own setup not finishing: another
+            # POST would only be refused again.
+            break
         if attempt < SETUP_ATTEMPTS:
             sleep(SETUP_RETRY_SECONDS)
 
