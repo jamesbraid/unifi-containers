@@ -98,8 +98,8 @@ def _version_of(entry) -> str:
     return f"{entry['version_major']}.{entry['version_minor']}.{entry['version_patch']}"
 
 
-def parse_ga_version(payload: bytes) -> str:
-    """The newest GA version of the bundled application.
+def parse_ga_versions(payload: bytes) -> list[str]:
+    """Every GA version of the bundled application, newest first.
 
     This is the answer to "what is GA", and it is current: the community labels
     these Official, and release candidates never appear in this channel.
@@ -112,7 +112,12 @@ def parse_ga_version(payload: bytes) -> str:
             f"the firmware API listed no {GA_CHANNEL} build of the bundled application, "
             f"so the GA version is unknown (channels seen: {', '.join(seen) or 'none'})"
         )
-    return max(versions, key=Version)
+    return sorted(versions, key=Version, reverse=True)
+
+
+def parse_ga_version(payload: bytes) -> str:
+    """The newest GA version of the bundled application."""
+    return parse_ga_versions(payload)[0]
 
 
 def parse_deb_sha256(payload: bytes, version: str):
@@ -177,18 +182,29 @@ def bump(write=False, repo_root=Path(".")):
     readme = repo_root / README
     _, _, current = read_pins(dockerfile.read_text())
 
-    version = parse_ga_version(fetch(GA_API_URL))
-    if Version(version) <= Version(current):
-        return None
-
-    url = build_pkgurl(version)
-    # Free when the .deb product has caught up to this version, which it usually
-    # has; a ~130MB stream when it has not, or never will.
-    sha = parse_deb_sha256(fetch(DEB_API_URL), version) or sha256_of_url(url)
-    if write:
-        dockerfile.write_text(rewrite_dockerfile(dockerfile.read_text(), url, sha))
-        readme.write_text(rewrite_readme(readme.read_text(), version, release_notes_link(version)))
-    return version
+    deb_payload = fetch(DEB_API_URL)
+    for version in parse_ga_versions(fetch(GA_API_URL)):
+        if Version(version) <= Version(current):
+            return None
+        url = build_pkgurl(version)
+        # Free when the .deb product has caught up to this version, which it
+        # usually has; a ~130MB stream when it has not.
+        sha = parse_deb_sha256(deb_payload, version)
+        if sha is None and not url_exists(url):
+            # GA but never published standalone: Network 11 ships only inside
+            # UniFi OS. Every nightly run died on this 404 from 11.0.x's GA
+            # onward. This lane pins standalone builds, so it takes the newest
+            # GA version that has one.
+            print(f"skip {version}: GA, but no standalone .deb at {url}", file=sys.stderr)
+            continue
+        sha = sha or sha256_of_url(url)
+        if write:
+            dockerfile.write_text(rewrite_dockerfile(dockerfile.read_text(), url, sha))
+            readme.write_text(
+                rewrite_readme(readme.read_text(), version, release_notes_link(version))
+            )
+        return version
+    return None
 
 
 def verify(repo_root=Path(".")):

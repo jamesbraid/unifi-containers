@@ -209,6 +209,8 @@ def offline(monkeypatch):
 
     monkeypatch.setattr(updater, "fetch", fake_fetch)
     monkeypatch.setattr(updater, "sha256_of_url", lambda url: hashed.append(url) or HASHED_SHA256)
+    # Every version has a standalone .deb unless a test says otherwise.
+    monkeypatch.setattr(updater, "url_exists", lambda url: "/11." not in url)
     return hashed
 
 
@@ -253,3 +255,43 @@ def test_bump_is_none_when_the_pin_already_holds_the_ga_version(repo, offline):
         )
     )
     assert updater.bump(write=True, repo_root=repo) is None
+
+
+# Real-world shape (2026-11-28): Network 11 is GA in the bundled product, for
+# UniFi OS 6 only (uos-deb13), and was never published as a standalone .deb.
+GA_API_WITH_11 = GA_API.replace(
+    b'"_embedded": {"firmware": [',
+    b""""_embedded": {"firmware": [
+  {"channel": "release", "platform": "uos-deb13-amd64",
+   "version": "v11.0.104-37279-1",
+   "version_major": 11, "version_minor": 0, "version_patch": 104,
+   "sha256_checksum": "0000000000000000000000000000000000000000000000000000000000000011"},""",
+)
+
+
+def test_a_ga_version_with_no_standalone_deb_is_skipped(repo, offline, monkeypatch, capsys):
+    # Every nightly run died on this from 11.0.x's GA onward: 404 on
+    # dl.ui.com/unifi/11.0.104/unifi_sysvinit_all.deb.
+    original = updater.fetch
+    monkeypatch.setattr(
+        updater, "fetch", lambda url: GA_API_WITH_11 if url == updater.GA_API_URL else original(url)
+    )
+
+    assert updater.bump(write=True, repo_root=repo) == "10.5.67"
+    assert "skip 11.0.104" in capsys.readouterr().err
+    assert all("/11." not in url for url in offline)
+
+
+def test_nothing_is_bumped_when_only_non_standalone_versions_are_newer(repo, offline, monkeypatch):
+    (repo / updater.DOCKERFILE).write_text(
+        DOCKERFILE.replace("10.0.162", "10.5.67").replace(
+            "PKGSHA256=" + "a" * 64, "PKGSHA256=" + GA_SHA256
+        )
+    )
+    original = updater.fetch
+    monkeypatch.setattr(
+        updater, "fetch", lambda url: GA_API_WITH_11 if url == updater.GA_API_URL else original(url)
+    )
+
+    assert updater.bump(write=True, repo_root=repo) is None
+    assert offline == []
