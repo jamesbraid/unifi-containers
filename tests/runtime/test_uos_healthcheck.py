@@ -227,3 +227,41 @@ def test_the_seed_step_and_the_probe_read_the_flag_the_same_way(value, monkeypat
     seed_mints_a_key = uos_owner.config_from_env({"UOS_SEED_API_KEY": value}).seed_api_key
 
     assert probe_expects_a_key == seed_mints_a_key
+
+
+# --- saying why ---------------------------------------------------------
+#
+# A never-ready console with every service up was undiagnosable: the probe
+# answered only no. Each refusal now names its stage and status.
+
+
+def test_a_rejected_login_says_so(httpserver, tmp_path):
+    httpserver.expect_request("/api/auth/login", method="POST").respond_with_data(status=429)
+    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=None)
+    assert healthcheck.last_reason == "login stage: owner login answered HTTP 429"
+
+
+def test_a_missing_key_says_so(tmp_path):
+    assert not healthcheck.seeded_ready("http://127.0.0.1:9", key_file=str(tmp_path / "absent"))
+    assert healthcheck.last_reason.startswith("login stage: no API key at")
+
+
+def test_an_unsettled_v2_says_so(tmp_path):
+    marker = tmp_path / "login"
+    assert not healthcheck.staged(lambda: True, lambda: 502, login_marker=str(marker))
+    assert healthcheck.last_reason == "v2 API not settled (HTTP 502)"
+
+
+def test_a_failed_login_stage_is_never_reported_as_ready(tmp_path):
+    # The reason text must never decide the verdict.
+    healthcheck._no("login stage: owner login answered HTTP 429")
+    assert not healthcheck.staged(lambda: False, lambda: 200, login_marker=str(tmp_path / "m"))
+    assert healthcheck.last_reason == "login stage failed"
+
+
+def test_main_prints_the_reason_for_dockers_health_log(monkeypatch, capsys):
+    monkeypatch.setitem(
+        healthcheck.PROBES, "seeded", lambda: healthcheck._no("v2 API not settled (HTTP 502)")
+    )
+    assert healthcheck.main(["seeded"]) == 1
+    assert "v2 API not settled (HTTP 502)" in capsys.readouterr().err

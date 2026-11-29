@@ -25,6 +25,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import healthcheck
 from .env import is_enabled
 from .healthcheck import PROBES
 
@@ -69,6 +70,18 @@ class Gate:
         self._lock = threading.Lock()
         self._verdict = False
         self._last = None
+        self._said = None
+
+    def _report(self):
+        """Log the verdict's reason when it changes: once per stage, not once a probe.
+
+        The unit's output goes to the journal and the console, so a caller's
+        `docker logs` shows which stage a never-ready console is stuck on.
+        """
+        said = "ready" if self._verdict else (healthcheck.last_reason or "not ready")
+        if said != self._said:
+            self._said = said
+            print(f"readyz: {said}", file=sys.stderr, flush=True)
 
     def ready(self):
         if not self._lock.acquire(blocking=False):
@@ -79,6 +92,7 @@ class Gate:
                 return self._verdict
             self._last = now
             self._verdict = bool(self._probe())
+            self._report()
             return self._verdict
         finally:
             self._lock.release()

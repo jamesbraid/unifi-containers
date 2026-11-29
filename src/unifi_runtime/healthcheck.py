@@ -47,6 +47,19 @@ DEFAULT_SITE = "default"
 
 PROBE_TIMEOUT = 5
 
+#: Why the most recent probe in this process said no. A probe that answers only
+#: True/False left a never-ready console undiagnosable: a 15-minute readiness
+#: timeout with every service up and nothing to say which stage refused.
+#: main() prints it into Docker's Health.Log; readyz logs it when it changes.
+last_reason = ""
+
+
+def _no(reason):
+    """Record why a stage failed, and fail it."""
+    global last_reason
+    last_reason = reason
+    return False
+
 
 def marker_gate(probe, marker=MARKER):
     """Run `probe` until it first succeeds, then never again."""
@@ -115,18 +128,23 @@ def staged(login_probe, v2_status, fleet_ready=None, login_marker=LOGIN_MARKER):
     later stages take. That is the point: extending readiness must cost zero
     extra logins.
     """
+    _no("")  # readyz is long-lived: never report a previous probe's reason
     if not marker_gate(login_probe, login_marker):
-        return False
+        # seeded_ready says which part of the login stage refused; other
+        # variants' login probes only answer yes or no.
+        return _no(last_reason or "login stage failed")
     status = v2_status()
     if status in (401, 403):
         # The session died. This must be tested before v2_settled, because 401
         # is numerically below 500 and would otherwise read as ready. Dropping
         # the marker makes the next tick authenticate again.
         _forget(login_marker)
-        return False
+        return _no(f"v2 API answered {status}: session rejected, logging in again next time")
     if not v2_settled(status):
-        return False
-    return fleet_ready is None or fleet_ready()
+        return _no(f"v2 API not settled (HTTP {status})")
+    if fleet_ready is not None and not fleet_ready():
+        return _no("demo fleet not populated yet")
+    return True
 
 
 # --- UniFi OS Server probes -------------------------------------------
@@ -165,10 +183,14 @@ def seeded_ready(
     if key_file:
         key = _read(key_file)
         if not key:
-            return False
-        if ucore.api_key_status(key, timeout=timeout) != 200:
-            return False
-    return ucore.login_status(username, password, timeout=timeout) == 200
+            return _no(f"login stage: no API key at {key_file} yet")
+        status = ucore.api_key_status(key, timeout=timeout)
+        if status != 200:
+            return _no(f"login stage: API key answered HTTP {status}")
+    status = ucore.login_status(username, password, timeout=timeout)
+    if status != 200:
+        return _no(f"login stage: owner login answered HTTP {status}")
+    return True
 
 
 def _read(path):
@@ -290,7 +312,11 @@ def main(argv=None):
     if len(argv) != 1 or argv[0] not in PROBES:
         print("usage: healthcheck <{}>".format("|".join(sorted(PROBES))), file=sys.stderr)
         return 2
-    return 0 if PROBES[argv[0]]() else 1
+    if PROBES[argv[0]]():
+        return 0
+    # Docker keeps a probe's output in Health.Log; this is what it reads there.
+    print(last_reason or "not ready", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

@@ -192,3 +192,21 @@ def test_every_healthcheck_probe_is_nameable_here(name):
     probe the endpoint cannot serve would report health two different ways."""
     probe, _ = readyz.configured({readyz.PROBE_VAR: name})
     assert callable(probe)
+
+
+def test_the_reason_is_logged_once_per_change(monkeypatch, capsys):
+    from unifi_runtime import healthcheck
+
+    reasons = iter(["v2 API not settled (HTTP 502)", "v2 API not settled (HTTP 502)", None])
+
+    def probe():
+        reason = next(reasons)
+        if reason is None:
+            return True
+        return healthcheck._no(reason)
+
+    ticks = iter(range(0, 100, 10))
+    gate = readyz.Gate(probe, interval=1, clock=lambda: next(ticks))
+    assert [gate.ready() for _ in range(3)] == [False, False, True]
+    err = capsys.readouterr().err.splitlines()
+    assert err == ["readyz: v2 API not settled (HTTP 502)", "readyz: ready"]
