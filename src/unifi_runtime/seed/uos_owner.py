@@ -243,9 +243,9 @@ def ensure_api_key(ucore, ulp, cfg, log, sleep=time.sleep):
         log(f"FAILED to write {cfg.key_file}")
         return False
 
-    # Logged in full on purpose: this is a random key on an admin/admin test
-    # target, so `docker logs` is a legitimate second way to fetch it.
-    log(f"minted API key '{cfg.key_name}': {key} -> {cfg.key_file}")
+    # The name, never the value: harnesses copy the journal into CI job logs.
+    # The value's one home is the published key file.
+    log(f"minted API key '{cfg.key_name}' -> {cfg.key_file}")
     return True
 
 

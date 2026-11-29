@@ -405,6 +405,9 @@ def test_a_fresh_console_gets_an_owner_and_a_proven_key(httpserver, tmp_path, lo
 
     assert rc == 0
     assert keyfile.read_text() == "end-to-end\n"
+    # By name only: harnesses copy the journal into CI job logs.
+    assert any("unifi-containers-seeded" in line for line in logged)
+    assert not any("end-to-end" in line for line in logged)
     httpserver.check()
 
 
