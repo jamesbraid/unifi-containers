@@ -15,6 +15,19 @@ from unifi_runtime.seed import uos_owner
 from unifi_runtime.unifi.ucore import CLASSIC_PROXY
 
 KEY_PROBE = CLASSIC_PROXY.format(site="default")
+
+
+class Owner:
+    """ULP's verdict on first-run setup, without a ULP."""
+
+    def __init__(self, setup=True):
+        self.setup = setup
+
+    def is_setup(self):
+        return self.setup
+
+
+READY = Owner(True)
 LOGIN = RequestMatcher("/api/auth/login", method="POST")
 
 
@@ -87,7 +100,7 @@ def test_seeded_checks_cheapest_first_and_login_last(httpserver, tmp_path):
     ).respond_with_json({"meta": {"rc": "ok"}, "data": []})
     httpserver.expect_ordered_request("/api/auth/login", method="POST").respond_with_data("")
 
-    assert healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile))
+    assert healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile), ulp=READY)
     httpserver.check()
 
 
@@ -99,13 +112,15 @@ def test_seeded_spends_no_login_when_the_key_file_is_empty(httpserver, tmp_path)
     keyfile.write_text("")
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data("")
 
-    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile))
+    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile), ulp=READY)
     assert httpserver.log == []
 
 
 def test_seeded_spends_no_login_when_the_key_file_is_missing(httpserver, tmp_path):
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data("")
-    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(tmp_path / "absent"))
+    assert not healthcheck.seeded_ready(
+        httpserver.url_for(""), key_file=str(tmp_path / "absent"), ulp=READY
+    )
     assert httpserver.log == []
 
 
@@ -115,7 +130,7 @@ def test_seeded_spends_no_login_when_the_key_is_rejected(httpserver, tmp_path):
     httpserver.expect_request(KEY_PROBE, method="GET").respond_with_data(status=401)
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data("")
 
-    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile))
+    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile), ulp=READY)
     httpserver.assert_request_made(LOGIN, count=0)
     httpserver.check()
 
@@ -124,7 +139,7 @@ def test_seeded_without_a_key_file_is_the_login_alone(httpserver):
     # An unset UOS_API_KEY_FILE means the key seed is off, so the login is
     # the whole gate rather than a skipped check.
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data("")
-    assert healthcheck.seeded_ready(httpserver.url_for(""), key_file=None)
+    assert healthcheck.seeded_ready(httpserver.url_for(""), key_file=None, ulp=READY)
     httpserver.assert_request_made(LOGIN, count=1)
     httpserver.check()
 
@@ -137,7 +152,7 @@ def test_seeded_is_unhealthy_when_the_login_is_rejected(httpserver, tmp_path):
     )
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data(status=401)
 
-    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile))
+    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=str(keyfile), ulp=READY)
     httpserver.check()
 
 
@@ -237,12 +252,14 @@ def test_the_seed_step_and_the_probe_read_the_flag_the_same_way(value, monkeypat
 
 def test_a_rejected_login_says_so(httpserver, tmp_path):
     httpserver.expect_request("/api/auth/login", method="POST").respond_with_data(status=429)
-    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=None)
+    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=None, ulp=READY)
     assert healthcheck.last_reason == "login stage: owner login answered HTTP 429"
 
 
 def test_a_missing_key_says_so(tmp_path):
-    assert not healthcheck.seeded_ready("http://127.0.0.1:9", key_file=str(tmp_path / "absent"))
+    assert not healthcheck.seeded_ready(
+        "http://127.0.0.1:9", key_file=str(tmp_path / "absent"), ulp=READY
+    )
     assert healthcheck.last_reason.startswith("login stage: no API key at")
 
 
@@ -265,3 +282,13 @@ def test_main_prints_the_reason_for_dockers_health_log(monkeypatch, capsys):
     )
     assert healthcheck.main(["seeded"]) == 1
     assert "v2 API not settled (HTTP 502)" in capsys.readouterr().err
+
+
+def test_no_login_is_spent_before_the_owner_exists(httpserver):
+    # Measured (forge runs 2553, 2659): a poller logging in every two seconds
+    # through a slow first boot tripped UniFi's global limiter, and the probe's
+    # login was still refused 429 at the 15-minute deadline.
+    httpserver.expect_request("/api/auth/login", method="POST").respond_with_data("")
+    assert not healthcheck.seeded_ready(httpserver.url_for(""), key_file=None, ulp=Owner(False))
+    httpserver.assert_request_made(LOGIN, count=0)
+    assert healthcheck.last_reason == "login stage: owner not set up yet (ULP)"

@@ -220,7 +220,11 @@ READYZ_ENV_PATH = "/run/uos-readyz.env"
 
 #: What the readyz unit needs from the container environment. Absent keys are
 #: left out so the module's own defaults apply.
-READYZ_KEYS = (readyz.PROBE_VAR, readyz.PORT_VAR)
+#: The probe settings plus the seed's own. The HEALTHCHECK reads the seed
+#: settings from the container environment; the unit has none, and without
+#: UOS_SEED_API_KEY its seeded probe skipped the key-file gate and went straight
+#: to logging in.
+READYZ_KEYS = (readyz.PROBE_VAR, readyz.PORT_VAR, "UOS_SEED_API_KEY", *SEED_DEFAULTS)
 
 
 def _quote(value):

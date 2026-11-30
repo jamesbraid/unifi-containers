@@ -367,3 +367,13 @@ def test_a_seed_value_survives_the_environment_file(value):
     parsed = shlex.split(line)
     assert len(parsed) == 1, f"systemd would split this into {parsed}"
     assert parsed[0] == f"UOS_CONSOLE_NAME={value}"
+
+
+def test_readyz_gets_the_seed_settings_the_healthcheck_reads():
+    # Without UOS_SEED_API_KEY the unit's seeded probe skipped the key-file
+    # gate and logged in from the first poll, which tripped the global login
+    # limiter on a slow first boot (forge runs 2553 and 2659).
+    text = uos.readyz_env({"READYZ_PROBE": "seeded", "UOS_SEED_API_KEY": "true", "PATH": "/bin"})
+    assert "READYZ_PROBE='seeded'" in text
+    assert "UOS_SEED_API_KEY='true'" in text
+    assert "PATH" not in text

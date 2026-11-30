@@ -24,6 +24,7 @@ from .http import json_request
 from .seed.network_wizard import SEED_PASS, SEED_USER
 from .unifi.network import NetworkApp
 from .unifi.ucore import Ucore
+from .unifi.ulp import Ulp
 
 MARKER = "/tmp/unifi-ready"
 
@@ -177,8 +178,20 @@ def seeded_ready(
     password="admin",
     timeout=PROBE_TIMEOUT,
     cookie_jar=None,
+    ulp=None,
 ):
-    """-seeded variant: both seed steps finished. An unset `key_file` means that seed is off."""
+    """-seeded variant: both seed steps finished. An unset `key_file` means that seed is off.
+
+    No login is attempted before ULP reports the owner exists. UniFi rate-limits
+    logins globally, and a readiness poller that logged in every two seconds
+    through a slow first boot tripped it: forge runs 2553 and 2659 saw the
+    seed's own first login answered 429 before any owner existed, and the
+    probe's login stayed refused past a 15-minute deadline. ULP's info answer
+    needs no login and is not rate-limited.
+    """
+    ulp = Ulp(timeout=timeout) if ulp is None else ulp
+    if not ulp.is_setup():
+        return _no("login stage: owner not set up yet (ULP)")
     ucore = Ucore(base_url, timeout=timeout, cookie_jar=cookie_jar)
     if key_file:
         key = _read(key_file)

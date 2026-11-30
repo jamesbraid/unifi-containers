@@ -127,7 +127,12 @@ def ensure_owner(ucore, ulp, cfg, log, sleep=time.sleep):
             cfg.console_name, cfg.username, cfg.password, country=cfg.country, timezone=cfg.timezone
         )
         log(f"/api/setup attempt {attempt} -> {response.status}")
-        if response.status == 200 and ucore.login_status(cfg.username, cfg.password) == 200:
+        # ULP as the second opinion: the login right after a setup can be
+        # refused 429 by the global limiter, which read as "not done" and sent
+        # a second setup the console then answered "already setup".
+        if response.status == 200 and (
+            ucore.login_status(cfg.username, cfg.password) == 200 or ulp.is_setup()
+        ):
             log(f"owner '{cfg.username}' created; UOS API ready on :443")
             return True
         # unifi-core answers an already-completed setup with 500 "Device is

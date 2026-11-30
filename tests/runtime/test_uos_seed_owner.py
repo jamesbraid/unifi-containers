@@ -574,3 +574,18 @@ def test_a_setup_that_never_finishes_still_fails(httpserver, logged, nap):
     assert nap == [uos_owner.POLL_SECONDS] * uos_owner.SETUP_WAIT_ATTEMPTS
     assert any("did not finish" in line for line in logged)
     assert any("FAILED to seed owner" in line for line in logged)
+
+
+def test_a_setup_confirmed_by_ulp_needs_no_second_attempt(httpserver, logged, nap):
+    # Measured (run 2659): setup answered 200, the login right after it was
+    # refused 429 by the global limiter, and the seed sent a second setup.
+    login(httpserver, status=429)
+    ulp_info_once(httpserver, False)  # ensure_owner's own check: not yet
+    ulp_info(httpserver, is_setuped=True)  # after the setup: done
+    httpserver.expect_request("/api/setup", method="POST").respond_with_json({"data": {}})
+    ucore, ulp = clients(httpserver)
+
+    assert uos_owner.ensure_owner(ucore, ulp, config(), logged.append, sleep=nap.append)
+
+    httpserver.assert_request_made(SETUP, count=1)
+    assert nap == []
