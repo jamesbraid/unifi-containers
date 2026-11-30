@@ -79,9 +79,18 @@ def make_log(path=LOGFILE, out=print):
 
 
 def wait_for_api(ucore, log, sleep=time.sleep):
-    """Poll /api/system until it answers anything at all."""
+    """Poll until unifi-core itself answers /api/system, not just nginx in front of it.
+
+    The unit is ordered after unifi-core with Wants=, so when unifi-core's
+    start-pre times out on a slow host, systemd starts this seed anyway, and
+    unifi-core restarts every 90s behind nginx. "Answered anything" let the
+    seed through on nginx's own replies, spend its setup attempts on a core
+    that was not there, and fail for good minutes before unifi-core came up
+    (go-unifi forge run 2880). Waiting for ucore's real payload rides out the
+    restarts instead.
+    """
     for _ in range(API_WAIT_ATTEMPTS):
-        if ucore.system().answered:
+        if ucore.is_api_answering():
             return True
         sleep(POLL_SECONDS)
     log(f"ucore API never answered at {ucore.base_url}/api/system")
@@ -259,7 +268,8 @@ def run(cfg, ucore=None, ulp=None, log=None, sleep=time.sleep):
     ulp = Ulp() if ulp is None else ulp
     log = make_log() if log is None else log
 
-    wait_for_api(ucore, log, sleep=sleep)
+    if not wait_for_api(ucore, log, sleep=sleep):
+        return 1
     if not ensure_owner(ucore, ulp, cfg, log, sleep=sleep):
         return 1
     if cfg.seed_api_key and not ensure_api_key(ucore, ulp, cfg, log, sleep=sleep):

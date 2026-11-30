@@ -589,3 +589,29 @@ def test_a_setup_confirmed_by_ulp_needs_no_second_attempt(httpserver, logged, na
 
     httpserver.assert_request_made(SETUP, count=1)
     assert nap == []
+
+
+# --- wait_for_api ---------------------------------------------------------
+
+
+def test_nginx_answering_for_a_restarting_core_is_not_the_api(httpserver, logged, nap):
+    # go-unifi forge run 2880: unifi-core's start-pre timed out and it was
+    # restarting; the seed, started anyway, took nginx's replies for the API
+    # and failed for good before unifi-core came up.
+    httpserver.expect_oneshot_request("/api/system").respond_with_data("Bad Gateway", status=502)
+    httpserver.expect_oneshot_request("/api/system").respond_with_data("", status=200)
+    httpserver.expect_request("/api/system").respond_with_json({"isSetup": False})
+    ucore, _ = clients(httpserver)
+
+    assert uos_owner.wait_for_api(ucore, logged.append, sleep=nap.append)
+    assert nap == [uos_owner.POLL_SECONDS] * 2
+
+
+def test_a_core_that_never_answers_fails_the_seed_before_any_setup(httpserver, logged, nap):
+    httpserver.expect_request("/api/system").respond_with_data("Bad Gateway", status=502)
+    ucore, ulp = clients(httpserver)
+
+    assert uos_owner.run(config(), ucore=ucore, ulp=ulp, log=logged.append, sleep=nap.append) == 1
+
+    httpserver.assert_request_made(SETUP, count=0)
+    assert any("never answered" in line for line in logged)
