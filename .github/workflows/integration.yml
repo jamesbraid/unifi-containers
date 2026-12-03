@@ -67,6 +67,55 @@ jobs:
         if: always()
         run: docker image rm -f unifi-os-server:ci unifi-os-server:ci-sim unifi-os-server:ci-seeded uos-base:local || true
 
+  # The RC lane's seeded variants, built from this change, booted on a forge
+  # builder. Its release workflow boots them on GitHub's runners only, so a
+  # seed that outgrew the health window on the forge's builders reached
+  # consumers before anything here saw it (ubitofu run 2197). The boot-time
+  # test prints each variant's time to healthy and seed phases, and fails when
+  # the margin to the HEALTHCHECK start period gets thin.
+  unifi-os-rc:
+    if: github.server_url != 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the docker client and uv
+        run: |
+          curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz \
+            | tar -xz --strip-components=1 -C /usr/local/bin docker/docker
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          cp "$HOME/.local/bin/uv" /usr/local/bin/uv
+
+      - name: Extract the RC UOS base image (pinned + sha256-verified)
+        run: uv run -p 3.13 unifi-containers extract-uos amd64 --pins unifi-os/pins-rc.env
+
+      - name: Build rc-seeded and rc-upgrade
+        run: |
+          . ./unifi-os/pins-rc.env
+          docker build -f unifi-os/Dockerfile --build-arg UOS_VERSION="$UOS_VERSION" \
+            --build-arg UOS_APP_VERSION="$UOS_APP_VERSION" -t uos-rc:base .
+          docker build --build-arg BASE_IMAGE=uos-rc:base -t uos-rc:seeded unifi-os/seeded/
+          docker build -f unifi-os/Dockerfile --build-arg UOS_VERSION="$UOS_VERSION" \
+            --build-arg UOS_APP_VERSION="$UOS_UPGRADE_FROM_APP_VERSION" -t uos-rc:upgrade-from .
+          docker build --build-arg BASE_IMAGE=uos-rc:upgrade-from -t uos-rc:upgrade-from-seeded unifi-os/seeded/
+          docker build --build-arg BASE_IMAGE=uos-rc:upgrade-from-seeded \
+            --build-arg UPGRADE_APP_VERSION="$UOS_APP_VERSION" -t uos-rc:upgrade unifi-os/upgrade/
+
+      - name: Seeded variants become healthy inside their health window
+        env:
+          UNIFI_TEST_UOS_IMAGE: none
+          UNIFI_TEST_UOS_SIM_IMAGE: none
+          UNIFI_TEST_UOS_SEEDED_IMAGE: uos-rc:seeded
+          UNIFI_TEST_UOS_UPGRADE_IMAGE: uos-rc:upgrade
+          CI: "true"
+        run: uv run -p 3.13 --extra test pytest tests/integration/test_uos_boot_time.py -m integration -s
+
+      - name: Leave the guest clean
+        if: always()
+        run: |
+          docker image rm -f uos-rc:base uos-rc:seeded uos-rc:upgrade-from \
+            uos-rc:upgrade-from-seeded uos-rc:upgrade uos-base:local || true
+
   network:
     if: github.server_url != 'https://github.com'
     # No container override: the runner executes actions with the job image's

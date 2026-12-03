@@ -210,6 +210,16 @@ def dump_boot_diagnostics(container: DockerContainer) -> None:
     for label, cmd in (
         ("failed units", ["systemctl", "--failed", "--no-legend"]),
         ("journal tail", ["journalctl", "-p", "warning", "-n", "30", "--no-pager"]),
+        # The owner seed and the probe say, in their own words, which stage a
+        # seeded console is stuck on and how long each phase took.
+        (
+            "owner seed",
+            ["journalctl", "-u", "uos-seed-owner", "-o", "short-precise", "--no-pager"],
+        ),
+        (
+            "probe verdict",
+            ["sh", "-c", 'python3 -m unifi_runtime.healthcheck "$READYZ_PROBE"; echo rc=$?'],
+        ),
     ):
         try:
             code, output = wrapped.exec_run(cmd)

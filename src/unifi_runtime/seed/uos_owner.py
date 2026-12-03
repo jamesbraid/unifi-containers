@@ -89,11 +89,20 @@ def wait_for_api(ucore, log, sleep=time.sleep):
     (go-unifi forge run 2880). Waiting for ucore's real payload rides out the
     restarts instead.
     """
-    for _ in range(API_WAIT_ATTEMPTS):
-        if ucore.is_api_answering():
+    last = None
+    for attempt in range(API_WAIT_ATTEMPTS):
+        last = ucore.system()
+        if "isSetup" in last.json():
+            # How long the core took is the number a too-short health window
+            # is measured against, so it goes in the journal every boot.
+            log(f"ucore answered /api/system after {attempt * POLL_SECONDS}s")
             return True
         sleep(POLL_SECONDS)
-    log(f"ucore API never answered at {ucore.base_url}/api/system")
+    seen = sorted(last.json()) if last is not None else []
+    log(
+        f"ucore API never answered at {ucore.base_url}/api/system "
+        f"(last: HTTP {last.status if last else 0}, keys {seen[:8]})"
+    )
     return False
 
 
@@ -263,16 +272,21 @@ def ensure_api_key(ucore, ulp, cfg, log, sleep=time.sleep):
     return True
 
 
-def run(cfg, ucore=None, ulp=None, log=None, sleep=time.sleep):
+def run(cfg, ucore=None, ulp=None, log=None, sleep=time.sleep, clock=time.monotonic):
     ucore = Ucore() if ucore is None else ucore
     ulp = Ulp() if ulp is None else ulp
     log = make_log() if log is None else log
+    started = clock()
 
-    if not wait_for_api(ucore, log, sleep=sleep):
+    def phase(name, ok):
+        log(f"{name} {'done' if ok else 'FAILED'} at +{round(clock() - started)}s")
+        return ok
+
+    if not phase("waiting for unifi-core", wait_for_api(ucore, log, sleep=sleep)):
         return 1
-    if not ensure_owner(ucore, ulp, cfg, log, sleep=sleep):
+    if not phase("owner", ensure_owner(ucore, ulp, cfg, log, sleep=sleep)):
         return 1
-    if cfg.seed_api_key and not ensure_api_key(ucore, ulp, cfg, log, sleep=sleep):
+    if cfg.seed_api_key and not phase("API key", ensure_api_key(ucore, ulp, cfg, log, sleep=sleep)):
         return 1
     return 0
 
