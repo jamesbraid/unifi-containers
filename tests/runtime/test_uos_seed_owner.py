@@ -615,3 +615,23 @@ def test_a_core_that_never_answers_fails_the_seed_before_any_setup(httpserver, l
 
     httpserver.assert_request_made(SETUP, count=0)
     assert any("never answered" in line for line in logged)
+
+
+class AlwaysAnswers:
+    base_url = "https://127.0.0.1"
+
+    def system(self):
+        return Response(200, b'{"isSetup": false}')
+
+
+def test_the_seed_deadline_stops_a_wait(monkeypatch, logged, nap):
+    # Past the seed's overall deadline a wait gives up at once, so the worst
+    # case is one number the health window is sized against.
+    monkeypatch.setattr(uos_owner, "_deadline", 0.0)
+    assert not uos_owner.wait_for_api(AlwaysAnswers(), logged.append, sleep=nap.append)
+    assert nap == []
+
+
+def test_no_deadline_outside_a_seed_run():
+    assert uos_owner._deadline is None
+    assert not uos_owner.out_of_time()

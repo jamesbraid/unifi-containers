@@ -37,5 +37,18 @@ ENV UOS_SEED_OWNER=true \
 # This variant always seeds, so the unit is enabled at build time.
 RUN systemctl enable uos-seed-owner.service
 
-HEALTHCHECK --interval=10s --timeout=20s --start-period=10m --retries=6 \
+# The start period has to outlast the owner seed, or Docker declares the
+# container unhealthy while the seed is still working and testcontainers stops
+# waiting (ubitofu run 2197: 10m was too short on a loaded forge builder). The
+# arithmetic, so it can be re-checked when either side moves:
+#   the seed starts once unifi-core's first start resolves:  <= ~3m
+#   the seed's own overall deadline (SEED_DEADLINE_SECONDS):    25m
+#   margin:                                                      2m
+#   start period:                                                30m
+# Healthy is still reported the moment the probe passes. A healthy boot on a
+# forge builder takes about 2m (measured, CI run 409), so the long window only
+# matters when something is slow or broken. tests/ci/test_health_window.py
+# fails if the deadline outgrows this. The upgrade and migrated variants
+# inherit it.
+HEALTHCHECK --interval=10s --timeout=20s --start-period=30m --retries=6 \
   CMD ["/usr/bin/python3", "-m", "unifi_runtime.healthcheck", "seeded"]

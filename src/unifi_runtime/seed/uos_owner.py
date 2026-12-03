@@ -36,6 +36,24 @@ SETUP_RETRY_SECONDS = 15
 #: the console says "Setup already in progress": 120 x 5s, ~10 min.
 SETUP_WAIT_ATTEMPTS = 120
 
+#: The whole seed's wall-clock limit. Each wait above is bounded by attempts,
+#: but every attempt also spends up to its request timeout, and on a loaded
+#: host the bounds stacked well past the seeded HEALTHCHECK's start period:
+#: Docker declared the container unhealthy while the seed was still going
+#: (ubitofu run 2197). One deadline that every loop honours makes the worst
+#: case a single number, which unifi-os/seeded/Dockerfile's start period is
+#: sized against.
+SEED_DEADLINE_SECONDS = 25 * 60
+
+#: Set by run(); None when a function is called on its own (as the tests do).
+_deadline = None
+
+
+def out_of_time(clock=time.monotonic):
+    """True once the seed's overall deadline has passed."""
+    return _deadline is not None and clock() >= _deadline
+
+
 Config = namedtuple(
     "Config", ("username password country timezone console_name seed_api_key key_file key_name")
 )
@@ -91,6 +109,8 @@ def wait_for_api(ucore, log, sleep=time.sleep):
     """
     last = None
     for attempt in range(API_WAIT_ATTEMPTS):
+        if out_of_time():
+            break
         last = ucore.system()
         if "isSetup" in last.json():
             # How long the core took is the number a too-short health window
@@ -114,6 +134,8 @@ def wait_for_setup(ulp, log, sleep=time.sleep, attempts=SETUP_WAIT_ATTEMPTS):
     """
     log("a setup is still running on the console — waiting for it to finish")
     for _ in range(attempts):
+        if out_of_time():
+            break
         if ulp.is_setup():
             log("the console finished the setup — seeded")
             return True
@@ -141,6 +163,8 @@ def ensure_owner(ucore, ulp, cfg, log, sleep=time.sleep):
     # diagnostic, and a NameError there would replace it with a traceback.
     response = None
     for attempt in range(1, SETUP_ATTEMPTS + 1):
+        if out_of_time():
+            break
         response = ucore.setup(
             cfg.console_name, cfg.username, cfg.password, country=cfg.country, timezone=cfg.timezone
         )
@@ -185,6 +209,8 @@ def key_check(ucore, key, log, sleep=time.sleep, attempts=KEY_CHECK_ATTEMPTS):
     """
     code = None
     for _ in range(attempts):
+        if out_of_time():
+            break
         code = ucore.api_key_status(key)
         if code == 200:
             return KEY_OK
@@ -226,6 +252,8 @@ def _read_key(path):
 
 def wait_for_owner_id(ulp, log, sleep=time.sleep):
     for _ in range(OWNER_WAIT_ATTEMPTS):
+        if out_of_time():
+            break
         owner = ulp.owner_id()
         if owner:
             return owner
@@ -273,6 +301,7 @@ def ensure_api_key(ucore, ulp, cfg, log, sleep=time.sleep):
 
 
 def run(cfg, ucore=None, ulp=None, log=None, sleep=time.sleep, clock=time.monotonic):
+    global _deadline
     ucore = Ucore() if ucore is None else ucore
     ulp = Ulp() if ulp is None else ulp
     log = make_log() if log is None else log
@@ -282,13 +311,20 @@ def run(cfg, ucore=None, ulp=None, log=None, sleep=time.sleep, clock=time.monoto
         log(f"{name} {'done' if ok else 'FAILED'} at +{round(clock() - started)}s")
         return ok
 
-    if not phase("waiting for unifi-core", wait_for_api(ucore, log, sleep=sleep)):
-        return 1
-    if not phase("owner", ensure_owner(ucore, ulp, cfg, log, sleep=sleep)):
-        return 1
-    if cfg.seed_api_key and not phase("API key", ensure_api_key(ucore, ulp, cfg, log, sleep=sleep)):
-        return 1
-    return 0
+    # The real clock, whatever `clock` a caller passes for the phase log.
+    _deadline = time.monotonic() + SEED_DEADLINE_SECONDS
+    try:
+        if not phase("waiting for unifi-core", wait_for_api(ucore, log, sleep=sleep)):
+            return 1
+        if not phase("owner", ensure_owner(ucore, ulp, cfg, log, sleep=sleep)):
+            return 1
+        if cfg.seed_api_key and not phase(
+            "API key", ensure_api_key(ucore, ulp, cfg, log, sleep=sleep)
+        ):
+            return 1
+        return 0
+    finally:
+        _deadline = None
 
 
 def main(env=None):
