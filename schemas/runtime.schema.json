@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jamesbraid/unifi-containers/main/schemas/runtime.schema.json",
+  "title": "org.unifi-containers.runtime",
+  "description": "How to run a UniFi OS image from unifi-containers: the docker run options systemd needs as PID 1. Carried as JSON in the image's org.unifi-containers.runtime label. Fields may be added without a schema bump, so readers should ignore keys they do not know; a breaking change bumps `schema`.",
+  "type": "object",
+  "required": [
+    "schema",
+    "cap_drop",
+    "cap_add",
+    "security_opt",
+    "cgroupns",
+    "volumes",
+    "tmpfs",
+    "data_volume",
+    "stop_signal"
+  ],
+  "properties": {
+    "schema": {
+      "description": "The label's format version.",
+      "const": 1
+    },
+    "cap_drop": {
+      "description": "Capabilities to drop before cap_add applies, as docker run --cap-drop.",
+      "$ref": "#/$defs/capabilities"
+    },
+    "cap_add": {
+      "description": "Capabilities to add back, as docker run --cap-add. Never privileged mode.",
+      "$ref": "#/$defs/capabilities"
+    },
+    "security_opt": {
+      "description": "docker run --security-opt values.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    },
+    "cgroupns": {
+      "description": "The cgroup namespace mode, as docker run --cgroupns.",
+      "enum": ["host", "private"]
+    },
+    "volumes": {
+      "description": "Host path to bind mount, in docker-py's volumes shape.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/absolutePath" },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["bind", "mode"],
+        "properties": {
+          "bind": { "$ref": "#/$defs/absolutePath" },
+          "mode": { "enum": ["rw", "ro"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "tmpfs": {
+      "description": "Mountpoint to tmpfs mount options, in docker-py's tmpfs shape. An empty string means default options.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/absolutePath" },
+      "additionalProperties": { "type": "string" }
+    },
+    "data_volume": {
+      "description": "The mountpoint of the one volume that holds all console state.",
+      "$ref": "#/$defs/absolutePath"
+    },
+    "stop_signal": {
+      "description": "The signal that shuts the console down cleanly, as docker run --stop-signal.",
+      "type": "string",
+      "pattern": "^SIG[A-Z0-9+]+$"
+    }
+  },
+  "$defs": {
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Z][A-Z_]*$" },
+      "uniqueItems": true
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/"
+    }
+  }
+}

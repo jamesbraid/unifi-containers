@@ -79,7 +79,10 @@ RUNTIME_LABEL = "org.unifi-containers.runtime"
 
 
 def runtime_contract() -> dict[str, Any]:
-    """The contract as the runtime label carries it. Bump `schema` on a breaking change."""
+    """The contract as the runtime label carries it. Bump `schema` on a breaking change.
+
+    schemas/runtime.schema.json publishes the same shape; tests/ci holds the two together.
+    """
     return {
         "schema": 1,
         "cap_drop": ["ALL"],

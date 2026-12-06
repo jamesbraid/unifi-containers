@@ -337,6 +337,13 @@ docker image inspect -f '{{index .Config.Labels "org.unifi-containers.runtime"}}
   ghcr.io/jamesbraid/unifi-os-server:rc-seeded
 ```
 
+[`schemas/runtime.schema.json`](schemas/runtime.schema.json) is the
+machine-readable contract: a JSON Schema (draft 2020-12) for the label, which
+CI holds both the Dockerfile's label and the harness's own copy to. The
+label's `schema` field is its format version. Fields may be added within a
+version, so ignore keys you don't know; a breaking change bumps `schema`, and
+the schema file with it.
+
 UniFi OS exposes **two independent API surfaces**, each with its own admin,
 and the two test variants target one each:
 
