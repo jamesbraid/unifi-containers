@@ -34,6 +34,12 @@ ENV UOS_SEED_OWNER=true \
     UOS_SEED_API_KEY=true \
     READYZ_PROBE=seeded
 
+# What a harness may rely on in this variant: the org.unifi-containers.interface
+# label (schemas/interface.schema.json). Docker replaces a label rather than
+# merging it, so this restates all of it. Its source is
+# unifi_containers.testing.interface("uos-seeded"); a CI test fails when they disagree.
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true},"credentials":{"api":"unifi-os","username":"admin","password":"admin"},"api_key_file":"/unifi/api-key"}'
+
 # This variant always seeds, so the unit is enabled at build time.
 RUN systemctl enable uos-seed-owner.service
 

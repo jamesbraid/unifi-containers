@@ -25,6 +25,13 @@ FROM ${BASE_IMAGE}
 # before the upgrade, with a custom zone and policy).
 ARG FIXTURE
 LABEL org.unifi-containers.fixture="${FIXTURE}"
+
+# What a harness may rely on in this variant: the org.unifi-containers.interface
+# label (schemas/interface.schema.json). Docker replaces a label rather than
+# merging it, so this restates all of it. Its source is
+# unifi_containers.testing.interface("uos-migrated"); a CI test fails when they disagree.
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true},"credentials":{"api":"unifi-os","username":"admin","password":"admin"},"api_key_file":"/unifi/api-key","fixture":{"report_file":"/unifi/fixture-report.json","before_file":"/unifi/fixture-before.json","after_file":"/unifi/fixture-after.json","id_mapping_file":"/unifi/id-mapping.json","upgrade_result_file":"/unifi/upgrade.json"}}'
+
 RUN test -n "${FIXTURE}"
 
 ADD fixture.tgz /unifi/

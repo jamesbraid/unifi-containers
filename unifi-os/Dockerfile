@@ -13,8 +13,11 @@
 # set. The image carries it as JSON in the org.unifi-containers.runtime label
 # below, so a harness reads it from the image it pulled; its source is
 # unifi_containers.testing.runtime_contract(), and a CI test fails when the two
-# disagree. Entrypoint and volume layout adapted from
-# toquanghieu/unifi-os-server-docker (MIT).
+# disagree. The org.unifi-containers.interface label says what a harness may
+# rely on once it runs (schemas/interface.schema.json); its source is
+# unifi_containers.testing.interface(), and each variant restates it whole.
+# Entrypoint and volume layout adapted from toquanghieu/unifi-os-server-docker
+# (MIT).
 ARG BASE_IMAGE=uos-base:local
 FROM ${BASE_IMAGE}
 
@@ -26,7 +29,8 @@ LABEL org.opencontainers.image.source="https://github.com/jamesbraid/unifi-conta
       org.opencontainers.image.version="${UOS_VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="MIT" \
-      org.unifi-containers.runtime='{"schema":1,"cap_drop":["ALL"],"cap_add":["SYS_ADMIN","NET_ADMIN","NET_RAW","NET_BIND_SERVICE","DAC_OVERRIDE","DAC_READ_SEARCH","FOWNER","CHOWN","SETUID","SETGID","KILL","SYS_CHROOT","SYS_PTRACE","SYS_RESOURCE","AUDIT_WRITE","MKNOD","SETPCAP"],"security_opt":["apparmor=unconfined"],"cgroupns":"host","volumes":{"/sys/fs/cgroup":{"bind":"/sys/fs/cgroup","mode":"rw"}},"tmpfs":{"/run":"exec","/run/lock":"","/tmp":"exec","/var/lib/journal":"","/var/opt/unifi/tmp":"size=64m"},"data_volume":"/unifi","stop_signal":"SIGRTMIN+3"}'
+      org.unifi-containers.runtime='{"schema":1,"cap_drop":["ALL"],"cap_add":["SYS_ADMIN","NET_ADMIN","NET_RAW","NET_BIND_SERVICE","DAC_OVERRIDE","DAC_READ_SEARCH","FOWNER","CHOWN","SETUID","SETGID","KILL","SYS_CHROOT","SYS_PTRACE","SYS_RESOURCE","AUDIT_WRITE","MKNOD","SETPCAP"],"security_opt":["apparmor=unconfined"],"cgroupns":"host","volumes":{"/sys/fs/cgroup":{"bind":"/sys/fs/cgroup","mode":"rw"}},"tmpfs":{"/run":"exec","/run/lock":"","/tmp":"exec","/var/lib/journal":"","/var/opt/unifi/tmp":"size=64m"},"data_volume":"/unifi","stop_signal":"SIGRTMIN+3"}' \
+      org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":false}}'
 
 # The stock image's own entrypoint expects these; FIRMWARE_PLATFORM is
 # stamped per-arch by our entrypoint at runtime.

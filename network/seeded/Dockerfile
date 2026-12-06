@@ -17,5 +17,11 @@ RUN chown -R unifi:unifi /unifi
 
 ENV READYZ_PROBE=network-seeded
 
+# What a harness may rely on in this variant: the org.unifi-containers.interface
+# label (schemas/interface.schema.json). Docker replaces a label rather than
+# merging it, so this restates all of it. Its source is
+# unifi_containers.testing.interface("network-seeded"); a CI test fails when they disagree.
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true},"credentials":{"api":"network","username":"admin","password":"unifi-containers-seeded"}}'
+
 HEALTHCHECK --interval=10s --timeout=20s --start-period=5m --retries=5 \
   CMD ["/usr/bin/python3", "-m", "unifi_runtime.healthcheck", "network-seeded"]

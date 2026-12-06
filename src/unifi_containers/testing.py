@@ -25,7 +25,7 @@ import docker as docker_sdk
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import HealthcheckWaitStrategy
 
-from unifi_runtime import env
+from unifi_runtime import env, fixture, readyz, upgrade
 from unifi_runtime.seed import network_wizard
 
 # --- the UniFi OS runtime contract ------------------------------------
@@ -94,6 +94,86 @@ def runtime_contract() -> dict[str, Any]:
         "data_volume": "/unifi",
         "stop_signal": "SIGRTMIN+3",
     }
+
+
+# --- what each image offers a harness ----------------------------------
+
+#: Where every image says what a harness may rely on once it is running:
+#: readiness, credentials, and the files and commands its variant adds.
+INTERFACE_LABEL = "org.unifi-containers.interface"
+
+#: The readyz probe each image variant runs: its Dockerfile's READYZ_PROBE, or
+#: the one it inherits (upgrade and migrated are built FROM a seeded image).
+VARIANT_PROBES = {
+    "uos": "uos",
+    "uos-sim": "sim",
+    "uos-seeded": "seeded",
+    "uos-upgrade": "seeded",
+    "uos-migrated": "seeded",
+    "network": "network",
+    "network-sim": "network-sim",
+    "network-seeded": "network-seeded",
+}
+
+#: The probes healthcheck wraps in marker_gate. Once one passes it is a file
+#: test in /tmp until the container restarts, so readyz stays 200 through
+#: anything that happens inside the running container, an in-place upgrade
+#: included. The base images' probes are live and follow the app down.
+LATCHED_PROBES = frozenset({"sim", "seeded", "network-sim", "network-seeded"})
+
+UOS_OWNER_VARIANTS = ("uos-seeded", "uos-upgrade", "uos-migrated")
+
+#: The command that upgrades the upgrade variant in place, as `docker exec` takes it.
+UPGRADE_COMMAND = ["python3", "-m", "unifi_runtime.upgrade"]
+
+
+def interface(variant: str) -> dict[str, Any]:
+    """The interface label of one image variant. Bump `schema` on a breaking change.
+
+    Docker replaces a label by key rather than merging it, so each variant's
+    label is whole and claims only what that image has.
+    schemas/interface.schema.json publishes the shape; tests/ci holds every
+    Dockerfile's label to this.
+    """
+    probe = VARIANT_PROBES[variant]
+    label: dict[str, Any] = {
+        "schema": 1,
+        "readiness": {
+            "port": readyz.DEFAULT_PORT,
+            "method": "GET",
+            "path": readyz.PATH,
+            "latched": probe in LATCHED_PROBES,
+        },
+    }
+    if variant in UOS_OWNER_VARIANTS:
+        label["credentials"] = {
+            "api": "unifi-os",
+            "username": env.SEED_DEFAULTS["UOS_ADMIN_USER"],
+            "password": env.SEED_DEFAULTS["UOS_ADMIN_PASS"],
+        }
+        label["api_key_file"] = env.KEY_FILE
+    if variant == "network-seeded":
+        label["credentials"] = {
+            "api": "network",
+            "username": network_wizard.SEED_USER,
+            "password": network_wizard.SEED_PASS,
+        }
+    if variant == "uos-upgrade":
+        label["upgrade"] = {
+            "command": list(UPGRADE_COMMAND),
+            "result_file": upgrade.RESULT_FILE,
+            "id_mapping_file": upgrade.MAPPING_FILE,
+        }
+    if variant == "uos-migrated":
+        # The volume make-migrated snapshots after the upgrade ran on it.
+        label["fixture"] = {
+            "report_file": fixture.REPORT,
+            "before_file": f"{fixture.OUT_DIR}/fixture-before.json",
+            "after_file": f"{fixture.OUT_DIR}/fixture-after.json",
+            "id_mapping_file": upgrade.MAPPING_FILE,
+            "upgrade_result_file": upgrade.RESULT_FILE,
+        }
+    return label
 
 
 # --- image pins -------------------------------------------------------

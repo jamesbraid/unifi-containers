@@ -23,6 +23,12 @@ FROM ${BASE_IMAGE}
 # The readiness endpoint reports this variant's gate, not the base image's.
 ENV READYZ_PROBE=network-sim
 
+# What a harness may rely on in this variant: the org.unifi-containers.interface
+# label (schemas/interface.schema.json). Docker replaces a label rather than
+# merging it, so this restates all of it. Its source is
+# unifi_containers.testing.interface("network-sim"); a CI test fails when they disagree.
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true}}'
+
 COPY demo-mode /usr/local/unifi/init.d/demo-mode
 RUN chmod 755 /usr/local/unifi/init.d/demo-mode
 

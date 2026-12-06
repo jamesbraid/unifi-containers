@@ -22,6 +22,13 @@ FROM ${BASE_IMAGE}
 
 ARG UPGRADE_APP_VERSION
 LABEL org.unifi-containers.upgrade-network-version="${UPGRADE_APP_VERSION}"
+
+# What a harness may rely on in this variant: the org.unifi-containers.interface
+# label (schemas/interface.schema.json). Docker replaces a label rather than
+# merging it, so this restates all of it. Its source is
+# unifi_containers.testing.interface("uos-upgrade"); a CI test fails when they disagree.
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true},"credentials":{"api":"unifi-os","username":"admin","password":"admin"},"api_key_file":"/unifi/api-key","upgrade":{"command":["python3","-m","unifi_runtime.upgrade"],"result_file":"/unifi/upgrade.json","id_mapping_file":"/unifi/id-mapping.json"}}'
+
 RUN set -e \
  && test -n "${UPGRADE_APP_VERSION}" \
  && python3 -m unifi_runtime.vendorcheck \

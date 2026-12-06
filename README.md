@@ -381,6 +381,42 @@ paths are **mutually exclusive within one container** — a demo Network App
 is already "installed", so unifi-core's `/api/setup` can't drive it. Run the
 variant that matches the API surface you're testing.
 
+### The interface label
+
+Every image, in both lanes, says what a harness may rely on once it runs, as
+JSON in its `org.unifi-containers.interface` label, so a harness need not
+hard-code it:
+
+```bash
+docker image inspect -f '{{index .Config.Labels "org.unifi-containers.interface"}}' \
+  ghcr.io/jamesbraid/unifi-os-server:rc-upgrade
+```
+
+Each variant's label is whole and claims only what that image has. A field
+that is absent means the image doesn't offer it.
+
+| Field | On | What it says |
+|---|---|---|
+| `readiness` | every image | `GET /readyz` on 9099, as above. `latched` is true where the probe proves readiness once per boot (`-sim`, `-seeded`, and the variants built on `-seeded`): from then on it answers 200 until the container restarts, through an in-place upgrade too. It is false on the base images, whose probe asks the app every time. |
+| `credentials` | `unifi-os-server` `-seeded`, `-upgrade`, `-migrated`; `unifi-network` `-seeded` | the seeded admin and which API it logs in to: `admin`/`admin` on the UniFi OS API, `admin`/`unifi-containers-seeded` on the Network app |
+| `api_key_file` | `unifi-os-server` `-seeded`, `-upgrade`, `-migrated` | `/unifi/api-key` |
+| `upgrade` | `-rc-upgrade` | the command (`python3 -m unifi_runtime.upgrade`), and the `upgrade.json` and `id-mapping.json` it leaves. Exit 0 means the upgrade is done; readiness is no signal, since it stays 200 throughout. |
+| `fixture` | `-rc-migrated`, `-rc-migrated-zbf` | `fixture-report.json`, `fixture-before.json`, `fixture-after.json`, `id-mapping.json` and `upgrade.json`, all under `/unifi` |
+
+The simulation variants' demo login (`admin`/`admin`) is not in the label:
+it is the Network app's demo account, described under Simulation mode.
+
+On UniFi OS the endpoint is a systemd unit started early in the boot, so the
+first connects of a boot can be refused before it answers 503. Treat a refused
+connect as "not yet".
+
+[`schemas/interface.schema.json`](schemas/interface.schema.json) is the
+machine-readable contract (JSON Schema, draft 2020-12), and its descriptions
+are the field semantics. `testing.interface()` is the label's one source:
+CI holds every Dockerfile's label to it and to the schema. The rules match the
+runtime label's: fields may be added within a version, so ignore keys you
+don't know; a breaking change bumps `schema`.
+
 ## Attribution and licensing
 
 - The `network/` entrypoint and healthchecks are written against Ubiquiti's

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jamesbraid/unifi-containers/main/schemas/interface.schema.json",
+  "title": "org.unifi-containers.interface",
+  "description": "What a harness may rely on in a running unifi-containers image: its readiness endpoint, and the credentials, files and commands its variant adds. Carried as JSON in the image's org.unifi-containers.interface label. Each variant's label is whole and states only what that image has: a field that is absent means the image does not offer it. Fields may be added without a schema bump, so readers should ignore keys they do not know; a breaking change bumps `schema`.",
+  "type": "object",
+  "required": ["schema", "readiness"],
+  "properties": {
+    "schema": {
+      "description": "The label's format version.",
+      "const": 1
+    },
+    "readiness": {
+      "description": "An HTTP endpoint serving the image's own healthcheck verdict: `ready_status` once ready, `not_ready_status` until then. It runs the same probe as the HEALTHCHECK, at most once every 2 seconds however many callers ask, so it is safe to poll at any rate from container start. It starts early in the boot, before the console, but a connect in the first seconds can still be refused: retry it. READYZ_PORT moves it and READYZ_DISABLE=true turns it off; the label states the image's default.",
+      "type": "object",
+      "required": ["port", "method", "path", "latched"],
+      "properties": {
+        "port": { "$ref": "#/$defs/port" },
+        "method": { "const": "GET" },
+        "path": { "type": "string", "pattern": "^/" },
+        "latched": {
+          "description": "true: once ready, it answers ready until the container restarts, through anything run inside the container, an in-place upgrade included. So it says nothing about an upgrade's progress; the upgrade command's exit status does. false: it follows the app and goes back to not ready if the app stops answering.",
+          "type": "boolean"
+        }
+      }
+    },
+    "credentials": {
+      "description": "The admin login the image seeds. Present only on variants that seed one. `api` names the surface: `unifi-os` is the console's own API (POST /api/auth/login on :443), `network` the Network application's (POST /api/login on its HTTPS port). On UniFi OS, UOS_ADMIN_USER and UOS_ADMIN_PASS override these defaults.",
+      "type": "object",
+      "required": ["api", "username", "password"],
+      "properties": {
+        "api": { "enum": ["unifi-os", "network"] },
+        "username": { "type": "string", "minLength": 1 },
+        "password": { "type": "string", "minLength": 1 }
+      }
+    },
+    "api_key_file": {
+      "description": "Where the image writes the X-API-KEY it mints at first boot. The file appears once the seed has finished, and readiness waits for it. The value is random per volume. UOS_SEED_API_KEY=false skips it.",
+      "$ref": "#/$defs/absolutePath"
+    },
+    "upgrade": {
+      "description": "The in-place upgrade of the bundled Network application. Run `command` inside the container (docker exec). It returns once the new app has migrated its database: exit 0 is the signal that the upgrade is done and the console is usable again, and any other status is a failed upgrade. Readiness is no signal here (see readiness.latched).",
+      "type": "object",
+      "required": ["command", "result_file", "id_mapping_file"],
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        },
+        "result_file": {
+          "description": "Written by a successful upgrade: what was upgraded, to what, and how long it took.",
+          "$ref": "#/$defs/absolutePath"
+        },
+        "id_mapping_file": {
+          "description": "Written by a successful upgrade: the migrator's table of old ObjectId to new UUID, as [{type, source, target}].",
+          "$ref": "#/$defs/absolutePath"
+        }
+      }
+    },
+    "fixture": {
+      "description": "The record of the upgrade a migrated image was built from, present on its data volume from first boot.",
+      "type": "object",
+      "required": ["report_file", "before_file", "after_file", "id_mapping_file", "upgrade_result_file"],
+      "properties": {
+        "report_file": {
+          "description": "For every seeded object: its old id, its new id and the migrator's mapping; references that still hold old ids; watched fields that changed.",
+          "$ref": "#/$defs/absolutePath"
+        },
+        "before_file": { "$ref": "#/$defs/absolutePath" },
+        "after_file": { "$ref": "#/$defs/absolutePath" },
+        "id_mapping_file": { "$ref": "#/$defs/absolutePath" },
+        "upgrade_result_file": { "$ref": "#/$defs/absolutePath" }
+      }
+    }
+  },
+  "$defs": {
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "absolutePath": { "type": "string", "pattern": "^/" }
+  }
+}

@@ -14,12 +14,17 @@ ARG PKGSHA256=bbbd514b786c27bfc13c2e075e0ecd3b279dab12aa80077b4b351c3501662bf2
 
 ARG VERSION=dev
 ARG REVISION=dev
+# org.unifi-containers.interface says what a harness may rely on once it runs
+# (schemas/interface.schema.json). Its source is
+# unifi_containers.testing.interface("network"), and each variant restates it
+# whole; a CI test fails when they disagree.
 LABEL org.opencontainers.image.source="https://github.com/jamesbraid/unifi-containers" \
       org.opencontainers.image.title="unifi-network" \
       org.opencontainers.image.description="UniFi Network Application as a test target" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":false}}'
 
 # The only environment this image declares. The one runtime knob —
 # UNIFI_JVM_OPTS, Ubiquiti's own name — is left unset so its default lives

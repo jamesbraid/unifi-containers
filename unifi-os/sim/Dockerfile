@@ -25,6 +25,12 @@ ENV UOS_NETWORK_DIRECT=true \
     READYZ_PROBE=sim
 RUN systemctl enable uos-network-direct.socket
 
+# What a harness may rely on in this variant: the org.unifi-containers.interface
+# label (schemas/interface.schema.json). Docker replaces a label rather than
+# merging it, so this restates all of it. Its source is
+# unifi_containers.testing.interface("uos-sim"); a CI test fails when they disagree.
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true}}'
+
 COPY demo-mode /usr/local/uos/init.d/demo-mode
 RUN chmod 755 /usr/local/uos/init.d/demo-mode
 
