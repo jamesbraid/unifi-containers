@@ -126,6 +126,13 @@ UOS_OWNER_VARIANTS = ("uos-seeded", "uos-upgrade", "uos-migrated")
 #: The command that upgrades the upgrade variant in place, as `docker exec` takes it.
 UPGRADE_COMMAND = ["python3", "-m", "unifi_runtime.upgrade"]
 
+#: Where the migrated variant carries its emulated fleet's saved state. Outside
+#: /unifi on purpose: anything there is copied into the consumer's data volume
+#: on first run and would read as console state.
+DEVICE_STATE_PATH = "/usr/local/share/unifi-containers/devices"
+#: The same fleet as one unifi-emu-herder request, in that directory.
+DEVICE_REQUEST_FILE = DEVICE_STATE_PATH + "/request.json"
+
 
 def interface(variant: str) -> dict[str, Any]:
     """The interface label of one image variant. Bump `schema` on a breaking change.
@@ -172,6 +179,10 @@ def interface(variant: str) -> dict[str, Any]:
             "after_file": f"{fixture.OUT_DIR}/fixture-after.json",
             "id_mapping_file": upgrade.MAPPING_FILE,
             "upgrade_result_file": upgrade.RESULT_FILE,
+        }
+        label["emulated_devices"] = {
+            "state_dir": DEVICE_STATE_PATH,
+            "herder_request": DEVICE_REQUEST_FILE,
         }
     return label
 

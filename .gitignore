@@ -2,6 +2,7 @@
 docs/superpowers/
 network/seeded/seed.tgz
 unifi-os/migrated/fixture.tgz
+unifi-os/migrated/devices/
 *.egg-info/
 __pycache__/
 .venv/

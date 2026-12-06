@@ -73,11 +73,61 @@ second disabled), a VLAN, a WLAN, an AP group, a user group, a port profile, a
 firewall group, static DNS, a port forward, NAT, a traffic route, and clients
 with reserved addresses. The migrated variants also carry an emulated AP,
 switch and gateway, adopted on 10.x and re-keyed by the upgrade. They are
-offline in the image until something informs as them again. Seed it yourself on the upgrade variant with
+offline in the image until something informs as them again; see below for
+resuming them. Seed it yourself on the upgrade variant with
 `python3 -m unifi_runtime.fixture seed [--zbf]`. The migrated variants ship it
 already upgraded, with `/unifi/fixture-report.json` recording, for every
 seeded object, its old id, its new id and the migrator's mapping, which
 references still hold old ids, and which watched fields changed.
+
+#### Resuming the migrated fixture's devices
+
+An emulated device holds the inform key the console gave it. The build stops
+the emulator before the snapshot, so a fresh unifi-emu with the same MACs
+would start on the default key, and the console won't take an adopted device
+back on that. So the build saves each device's state with unifi-emu's
+`-state-dir` (0.6.1 or later) and ships it in the image, outside `/unifi`, at
+`/usr/local/share/unifi-containers/devices/`:
+
+- `<mac hex>.json`, one per device: unifi-emu's own state file, inform key
+  included.
+- `request.json`: the whole fleet as a unifi-emu-herder request, each device
+  with its `model`, `mac` and `state`.
+
+The interface label's `emulated_devices` names both. The state is read after
+the post-upgrade report, from devices that have been informing the upgraded
+console since it came back, so it holds the key that console last accepted.
+Where the console's device records show their key, the build checks the saved
+key against it and fails on a mismatch. The MACs are locally administered
+(`02:27:22:e0:00:01` to `:03`), because the herder accepts no others.
+
+Copy the directory out, then hand it back to an emulator pointed at the
+console:
+
+```bash
+docker create --name devices ghcr.io/jamesbraid/unifi-os-server:rc-migrated
+docker cp devices:/usr/local/share/unifi-containers/devices ./devices
+docker rm devices
+
+# through the herder
+unifi-emu-herder --network <network> --devices devices/request.json \
+  --inform-url http://<console-ip>:8080/inform
+
+# or the emulator itself; the same models in the same order keep the same MACs
+docker run --rm --network <network> -v "$PWD/devices:/state" -e SIM_STATE_DIR=/state \
+  -e SIM_MAC_BASE=02:27:22:e0:00:00 -e SIM_MODELS=U7PRO,USM8P,UXGENT \
+  ghcr.io/jamesbraid/unifi-emu:0.6.1 -inform http://<console>:8080/inform
+```
+
+A resumed device informs the URL it was started with, not the build-time
+console's address saved in its state, and it ignores an inform URL the console
+pushes in `mgmt_cfg`. Only a `set-adopt` changes it, which an adopted device
+doesn't get unless it is adopted again.
+
+**Not yet measured:** whether the console accepts the resumed devices and
+marks them connected, and whether anything else in the saved state ties a
+device to the console it was built against. The first release built with this
+will say whether the console's device records carry the key to check.
 
 ## Tags
 
@@ -402,6 +452,7 @@ that is absent means the image doesn't offer it.
 | `api_key_file` | `unifi-os-server` `-seeded`, `-upgrade`, `-migrated` | `/unifi/api-key` |
 | `upgrade` | `-rc-upgrade` | the command (`python3 -m unifi_runtime.upgrade`), and the `upgrade.json` and `id-mapping.json` it leaves. Exit 0 means the upgrade is done; readiness is no signal, since it stays 200 throughout. |
 | `fixture` | `-rc-migrated`, `-rc-migrated-zbf` | `fixture-report.json`, `fixture-before.json`, `fixture-after.json`, `id-mapping.json` and `upgrade.json`, all under `/unifi` |
+| `emulated_devices` | `-rc-migrated`, `-rc-migrated-zbf` | the saved state of the fleet the console has adopted: `state_dir` for unifi-emu's `-state-dir`, `herder_request` for the herder. See "Resuming the migrated fixture's devices". |
 
 The simulation variants' demo login (`admin`/`admin`) is not in the label:
 it is the Network app's demo account, described under Simulation mode.

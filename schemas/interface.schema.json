@@ -72,6 +72,21 @@
         "id_mapping_file": { "$ref": "#/$defs/absolutePath" },
         "upgrade_result_file": { "$ref": "#/$defs/absolutePath" }
       }
+    },
+    "emulated_devices": {
+      "description": "The emulated devices the image's console has adopted, which are offline until something informs as them. Each device's saved unifi-emu state (an inform.SessionState, inform key included) is kept in the image, so a fresh emulator with the same MACs can resume it instead of starting on the default key. Whether the console accepts the resumed devices has not been measured.",
+      "type": "object",
+      "required": ["state_dir", "herder_request"],
+      "properties": {
+        "state_dir": {
+          "description": "A directory in the image, outside the data volume, with one state file per device named for its MAC's hex digits: what unifi-emu's -state-dir reads.",
+          "$ref": "#/$defs/absolutePath"
+        },
+        "herder_request": {
+          "description": "The same fleet as a unifi-emu-herder request, {version, devices: [{model, mac, state}]}, ready for its --devices.",
+          "$ref": "#/$defs/absolutePath"
+        }
+      }
     }
   },
   "$defs": {

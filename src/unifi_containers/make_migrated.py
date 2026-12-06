@@ -9,10 +9,23 @@ The snapshot carries the fixture's own record of the upgrade:
 /unifi/fixture-report.json (old id, new id and the migrator's mapping for every
 seeded object, references left on old ids, watched fields that changed),
 fixture-before.json / fixture-after.json, and id-mapping.json.
+
+With an emulated fleet it also writes each device's saved unifi-emu state to
+devices/ beside the snapshot, for the image to carry outside /unifi. The
+emulator is stopped before the snapshot, and without its state a fresh one
+with the same MACs starts on the default key, which the console won't take
+back. The state is read after the post-upgrade report, from devices that have
+been informing the upgraded console since it came back, so it holds the key
+that console last accepted.
 """
 
+import io
+import json
 import os
+import re
+import shutil
 import sys
+import tarfile
 from pathlib import Path
 
 from unifi_containers import docker, testing
@@ -30,6 +43,25 @@ STOP_TIMEOUT = 180
 #: beyond its own record: adopting it creates the site's WAN ("Internet 1"),
 #: whose fields the migration rewrites.
 DEVICE_MODELS = ("U7PRO", "USM8P", "UXGENT")
+
+#: The fleet's first MAC, less one: unifi-emu gives the device at index i the
+#: base plus i + 1. Locally administered, because unifi-emu-herder accepts
+#: only such MACs, and a consumer resuming the fleet must reuse these.
+DEVICE_MAC_BASE = "02:27:22:e0:00:00"
+
+#: Where the emulator keeps each device's state, inside its own container.
+#: unifi-emu creates the directory; it is read back once the emulator stops.
+EMU_STATE_DIR = "/state"
+
+#: The inform key of an unadopted device.
+DEFAULT_AUTHKEY = "ba86f2bbe107c7c57eb5f2690775c712"
+
+#: unifi-emu names a device's state file for its MAC's hex digits.
+STATE_FILE = re.compile(r"^[0-9a-f]{12}\.json$")
+
+
+class CaptureError(Exception):
+    """The fleet's saved state cannot resume it on the console that was snapshotted."""
 
 
 def steps(zbf, devices=0):
@@ -59,7 +91,109 @@ def emulator_args(console, models=DEVICE_MODELS):
     single lost adopt (measured, 1 run in 4) sank the whole fleet. The fixture
     adopts from inside the console instead, with a per-device retry.
     """
-    return ["-models", ",".join(models), "-inform", f"http://{console}:8080/inform"]
+    return [
+        "-models",
+        ",".join(models),
+        "-inform",
+        f"http://{console}:8080/inform",
+        "-state-dir",
+        EMU_STATE_DIR,
+    ]
+
+
+def fleet(models=DEVICE_MODELS, base=DEVICE_MAC_BASE):
+    """(model, mac) for each device, derived the way unifi-emu derives them."""
+    value = int(base.replace(":", ""), 16)
+    out = []
+    for index, model in enumerate(models):
+        digits = f"{value + index + 1:012x}"
+        out.append((model, ":".join(digits[i : i + 2] for i in range(0, 12, 2))))
+    return out
+
+
+def state_file(mac):
+    return mac.replace(":", "").lower() + ".json"
+
+
+def read_states(archive):
+    """{file name: raw bytes} for each state file in a get_archive tar of EMU_STATE_DIR.
+
+    unifi-emu writes through a dot-prefixed temporary file and a rename, so a
+    leftover temporary is skipped rather than taken for a state.
+    """
+    states = {}
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        for member in tar.getmembers():
+            name = os.path.basename(member.name)
+            if member.isfile() and STATE_FILE.match(name):
+                handle = tar.extractfile(member)
+                if handle is not None:
+                    states[name] = handle.read()
+    return states
+
+
+def _devices_by_mac(report):
+    devices = report.get("device") if isinstance(report, dict) else None
+    if not isinstance(devices, list):
+        return {}
+    return {str(d.get("mac", "")).lower(): d for d in devices}
+
+
+def capture(states, before, after, devices=None):
+    """The herder request that resumes the fleet, and what was learned checking it.
+
+    Raises CaptureError when a device has no state, isn't adopted, still holds
+    the default key, or holds a key the upgraded console says is not its own.
+    `before` and `after` are the fixture's reports from either side of the
+    upgrade. Where the console's device docs carry `x_authkey`, the saved key
+    is held to the post-upgrade one, and the two sides are compared to say
+    whether the upgrade changed it. Where they don't, that is said instead.
+    """
+    devices = fleet() if devices is None else devices
+    before_docs, after_docs = _devices_by_mac(before), _devices_by_mac(after)
+    resumed, notes = [], []
+    for model, mac in devices:
+        raw = states.get(state_file(mac))
+        if raw is None:
+            raise CaptureError(f"{model} {mac} saved no state")
+        try:
+            state = json.loads(raw)
+        except ValueError as exc:
+            raise CaptureError(f"{model} {mac} saved a state that does not parse: {exc}") from None
+        key = state.get("authkey")
+        if not state.get("adopted") or not key or key == DEFAULT_AUTHKEY:
+            raise CaptureError(f"{model} {mac} saved a state that is not adopted")
+        held = (after_docs.get(mac) or {}).get("x_authkey")
+        if held is None:
+            notes.append(f"{model} {mac}: adopted; the console reports no x_authkey to check")
+        elif held != key:
+            raise CaptureError(f"{model} {mac} saved a key the upgraded console does not hold")
+        else:
+            earlier = (before_docs.get(mac) or {}).get("x_authkey")
+            if earlier is None:
+                upgrade = "not reported before the upgrade"
+            elif earlier == held:
+                upgrade = "unchanged by the upgrade"
+            else:
+                upgrade = "changed by the upgrade"
+            notes.append(f"{model} {mac}: saved key matches the console's, {upgrade}")
+        resumed.append({"model": model, "mac": mac, "state": state})
+    return {"version": 1, "devices": resumed}, notes
+
+
+def write_devices(directory, states=None, request=None):
+    """Replace `directory` with the state files as saved, and the herder request.
+
+    With no fleet it is left empty, so the migrated Dockerfile's COPY still has
+    a source.
+    """
+    directory = Path(directory)
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    for name, raw in (states or {}).items():
+        (directory / name).write_bytes(raw)
+    if request is not None:
+        (directory / "request.json").write_text(json.dumps(request, indent=2) + "\n")
 
 
 def run_kwargs(contract):
@@ -73,15 +207,29 @@ def run_kwargs(contract):
     }
 
 
+def console_json(container, path):
+    """A JSON file from inside the running console, or None when it can't be read."""
+    result = container.exec_run(["cat", path])
+    if result.exit_code != 0:
+        return None
+    try:
+        return json.loads(result.output)
+    except ValueError:
+        return None
+
+
 def build(upgrade_image, out=None, zbf=False, emu_image=None, emu_env=None):
     """Seed, upgrade and snapshot. Returns an exit status.
 
     With `emu_image`, a unifi-emu fleet is adopted before the seed and kept
     informing through the upgrade, so devices are among the re-keyed objects.
-    It is stopped before the snapshot: in the image they are adopted but
-    offline until something informs as them again.
+    It is stopped before the snapshot, after each device's state is saved to
+    devices/ beside `out`: in the image the devices are adopted but offline
+    until something informs as them again, which that state lets it do.
     """
     out = DEFAULT_OUT if out is None else Path(out)
+    devices_dir = out.parent / "devices"
+    write_devices(devices_dir)
     name = f"migratedgen-{os.getpid()}"
     emu = f"migratedemu-{os.getpid()}"
     volume = f"migratedvol-{os.getpid()}"
@@ -113,7 +261,7 @@ def build(upgrade_image, out=None, zbf=False, emu_image=None, emu_env=None):
                 name=emu,
                 detach=True,
                 network=network,
-                environment=emu_env or {},
+                environment={"SIM_MAC_BASE": DEVICE_MAC_BASE, **(emu_env or {})},
             )
         for argv in steps(zbf, devices=len(DEVICE_MODELS) if emu_image else 0):
             print(f"==> {' '.join(argv[2:])}", flush=True)
@@ -127,9 +275,29 @@ def build(upgrade_image, out=None, zbf=False, emu_image=None, emu_env=None):
                     tail = client.containers.get(emu).logs(tail=30).decode("utf-8", "replace")
                     print(f"--- {emu} log tail\n{tail}", file=sys.stderr)
                 return 1
-        print("==> clean stop + snapshot", flush=True)
         if emu_image:
-            client.containers.get(emu).stop(timeout=10)
+            # After the last report, with the console still up: what the
+            # devices hold now is what the upgraded console last accepted.
+            print("==> stopping the emulator and saving each device's state", flush=True)
+            emulator = client.containers.get(emu)
+            emulator.stop(timeout=10)
+            stream, _ = emulator.get_archive(EMU_STATE_DIR)
+            states = read_states(b"".join(stream))
+            try:
+                request, notes = capture(
+                    states,
+                    console_json(container, "/unifi/fixture-before.json"),
+                    console_json(container, "/unifi/fixture-after.json"),
+                )
+            except CaptureError as exc:
+                print(f"device state: {exc}", file=sys.stderr)
+                tail = emulator.logs(tail=30).decode("utf-8", "replace")
+                print(f"--- {emu} log tail\n{tail}", file=sys.stderr)
+                return 1
+            for note in notes:
+                print(f"    {note}", flush=True)
+            write_devices(devices_dir, states, request)
+        print("==> clean stop + snapshot", flush=True)
         container.stop(timeout=STOP_TIMEOUT)
         out.parent.mkdir(parents=True, exist_ok=True)
         snapshot(volume, out)

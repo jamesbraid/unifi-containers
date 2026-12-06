@@ -12,6 +12,13 @@
 #                               old ids; watched fields that changed
 #   /unifi/fixture-before.json, /unifi/fixture-after.json, /unifi/id-mapping.json
 #
+# devices/ comes from the same run: each emulated device's saved unifi-emu
+# state, named for its MAC, and request.json, the whole fleet as one
+# unifi-emu-herder request. It lives outside /unifi because anything there is
+# copied into the consumer's data volume and would read as console state. A
+# consumer resumes the fleet from it; see the README. Whether the console takes
+# the resumed devices back is not yet measured.
+#
 # Docker copies image content at a VOLUME path into a fresh volume on first
 # run, the way the network lane's seeded image works.
 #
@@ -30,8 +37,9 @@ LABEL org.unifi-containers.fixture="${FIXTURE}"
 # label (schemas/interface.schema.json). Docker replaces a label rather than
 # merging it, so this restates all of it. Its source is
 # unifi_containers.testing.interface("uos-migrated"); a CI test fails when they disagree.
-LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true},"credentials":{"api":"unifi-os","username":"admin","password":"admin"},"api_key_file":"/unifi/api-key","fixture":{"report_file":"/unifi/fixture-report.json","before_file":"/unifi/fixture-before.json","after_file":"/unifi/fixture-after.json","id_mapping_file":"/unifi/id-mapping.json","upgrade_result_file":"/unifi/upgrade.json"}}'
+LABEL org.unifi-containers.interface='{"schema":1,"readiness":{"port":9099,"method":"GET","path":"/readyz","latched":true},"credentials":{"api":"unifi-os","username":"admin","password":"admin"},"api_key_file":"/unifi/api-key","fixture":{"report_file":"/unifi/fixture-report.json","before_file":"/unifi/fixture-before.json","after_file":"/unifi/fixture-after.json","id_mapping_file":"/unifi/id-mapping.json","upgrade_result_file":"/unifi/upgrade.json"},"emulated_devices":{"state_dir":"/usr/local/share/unifi-containers/devices","herder_request":"/usr/local/share/unifi-containers/devices/request.json"}}'
 
 RUN test -n "${FIXTURE}"
 
 ADD fixture.tgz /unifi/
+COPY devices/ /usr/local/share/unifi-containers/devices/
