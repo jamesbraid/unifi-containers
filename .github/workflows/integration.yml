@@ -24,7 +24,7 @@ jobs:
     # checkout dies in a node-less image). On the forge ubuntu-latest is the
     # builders' act image, which has node. uv and the pinned docker client
     # are a curl each.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +75,7 @@ jobs:
   # the margin to the HEALTHCHECK start period gets thin.
   unifi-os-rc:
     if: github.server_url != 'https://github.com'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -123,7 +123,7 @@ jobs:
     # checkout dies in a node-less image). On the forge ubuntu-latest is the
     # builders' act image, which has node. uv and the pinned docker client
     # are a curl each.
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_DOCKER_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
 
