@@ -330,9 +330,11 @@ def booted(container: DockerContainer, timeout: int) -> Iterator[DockerContainer
     try:
         with container as running:
             yield running
-    except RuntimeError:
+    except (RuntimeError, TimeoutError):
         # The wait strategy's verdict, not a test assertion: grab evidence
         # from the container before the context manager tears it down.
+        # "unhealthy" raises RuntimeError; never getting there inside the
+        # timeout raises the builtin TimeoutError, which is not one.
         dump_boot_diagnostics(container)
         raise
 
